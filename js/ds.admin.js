@@ -1,14 +1,58 @@
 /* Nodaar DS — admin screens
-   Review queue, review+score, users, units, tasks & OKRs, meetings,
-   ideas, scores & periods, calendar & leave, library admin, channels. */
+   Review queue, review+score, users (full CRUD), units (3 core units),
+   tasks & OKRs, meetings, ideas, scores & periods, calendar & leave,
+   library admin, channels. */
 (function () {
   const { $, $$, esc, S, sb, nameOf, lateBy } = window.DS;
   const { todayLagos, fmtDT, fmtD } = window.DS.fmt;
   const toast = window.DS.toast;
+  const IC = window.DS.icons;
 
-  const SECTIONS = ['Operations','Team','Reseller','Supplier','Customers','Social Media','Logistics','Finance','Mission and Vision','Research','Product/App','Others'];
-  const TASK_STATUS = ['To do','In progress','In review','Done'];
-  const FB_STATUS = ['Submitted','Approved','In progress','Implemented','Rejected'];
+  const EDGE_USER_FN = 'https://xzrczuoxlujzmztkupbz.supabase.co/functions/v1/create-user';
+
+  const CORE_UNITS = [
+    {
+      name: 'Product Operations',
+      remit: 'Technology',
+      dropdownLabel: 'Product Operations (Technology)',
+      matchRe: /^(product\s*operations.*|technology|product|engineering.*)$/i,
+      description: 'Technology & product unit — software engineering, platform architecture, product development, and technical operations.',
+    },
+    {
+      name: 'User Acquisition',
+      remit: 'Growth & Users',
+      dropdownLabel: 'User Acquisition',
+      matchRe: /^(users?\s*acquisitions?|growth|marketing|users?)$/i,
+      description: 'User and reseller acquisition, growth campaigns, onboarding, and customer retention.',
+    },
+    {
+      name: 'Internal Operations',
+      remit: 'Operations',
+      dropdownLabel: 'Internal Operations',
+      matchRe: /^(internal\s*operations|operations)$/i,
+      description: 'Internal operations, day-to-day team coordination, supplier & service delivery, finance, and logistics.',
+    },
+  ];
+
+  const SECTIONS = [
+    'Product Operations (Technology)',
+    'User Acquisition',
+    'Internal Operations',
+    'Operations',
+    'Team',
+    'Reseller',
+    'Supplier',
+    'Customers',
+    'Social Media',
+    'Logistics',
+    'Finance',
+    'Mission and Vision',
+    'Research',
+    'Product/App',
+    'Others',
+  ];
+  const TASK_STATUS = ['To do', 'In progress', 'In review', 'Done'];
+  const FB_STATUS = ['Submitted', 'Approved', 'In progress', 'Implemented', 'Rejected'];
 
   // ── helpers ──
   const normTaskStatus = (s) => {
@@ -20,9 +64,9 @@
   };
   const tagFor = (s) => {
     const t = String(s || '');
-    if (['Rejected','Dismissed','Declined'].includes(t)) return 'alert';
-    if (['Approved','Done','Implemented','Scored','Resolved'].includes(t)) return 'ok';
-    if (['Submitted','Open','In progress','In Progress','In review','In Review'].includes(t)) return '';
+    if (['Rejected', 'Dismissed', 'Declined', 'Off Track'].includes(t)) return 'alert';
+    if (['Approved', 'Done', 'Implemented', 'Scored', 'Resolved', 'On Track'].includes(t)) return 'ok';
+    if (['Submitted', 'Open', 'In progress', 'In Progress', 'In review', 'In Review', 'At Risk'].includes(t)) return 'brand';
     return 'muted-tag';
   };
   const statusTag = (s, extra) => `<span class="tag ${tagFor(s)}">${esc(s || '—')}${extra ? ' ' + esc(extra) : ''}</span>`;
@@ -31,43 +75,155 @@
     return `<div class="empty"><div class="big">${esc(big)}</div><div class="hint">${esc(hint)}</div>${cta || ''}</div>`;
   }
 
-  // Pickers
-  async function loadPeople() {
-    const { data } = await sb.from('profiles').select('id,email,full_name,access_level,active').order('full_name');
-    return data || [];
+  function unitOptionLabel(u) {
+    if (!u) return 'Unit';
+    if (/^product\s+operations$/i.test(String(u.name || '').trim())) {
+      return 'Product Operations (Technology)';
+    }
+    return u.name;
   }
+
+  function unitRemitBadge(u) {
+    const nm = String(u?.name || '').trim();
+    if (/^product\s+operations/i.test(nm)) return '<span class="tag brand">Technology</span>';
+    if (/^users?\s+acquisition/i.test(nm)) return '<span class="tag brand">Acquisition</span>';
+    if (/^internal\s+operations/i.test(nm)) return '<span class="tag brand">Operations</span>';
+    return '';
+  }
+
+  function sortUnitsCanonical(list) {
+    const rank = (name) => {
+      const n = String(name || '').trim();
+      for (let i = 0; i < CORE_UNITS.length; i++) {
+        if (n.toLowerCase() === CORE_UNITS[i].name.toLowerCase() || CORE_UNITS[i].matchRe.test(n)) return i;
+      }
+      return 99;
+    };
+    return [...(list || [])].sort((a, b) => {
+      const ra = rank(a.name), rb = rank(b.name);
+      if (ra !== rb) return ra - rb;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
+  // Idempotent live synchronization of the 3 official organizational units when an Admin loads units
+  let coreUnitsSynced = false;
+  async function ensureCoreUnits(existingUnits) {
+    if (coreUnitsSynced || !window.DS.auth?.isAdminProfile?.()) return existingUnits;
+    coreUnitsSynced = true;
+    try {
+      let current = [...(existingUnits || [])];
+      const defaultLead = current.find(u => u.lead_id)?.lead_id || S.user?.id || null;
+      let mutated = false;
+
+      for (const spec of CORE_UNITS) {
+        const exact = current.find(u => String(u.name || '').trim().toLowerCase() === spec.name.toLowerCase());
+        if (exact) {
+          if (!exact.description) {
+            await sb.from('units').update({ description: spec.description }).eq('id', exact.id);
+            mutated = true;
+          }
+          continue;
+        }
+        const legacy = current.find(u => spec.matchRe.test(String(u.name || '').trim()));
+        if (legacy) {
+          const { error } = await sb.from('units').update({
+            name: spec.name,
+            description: spec.description,
+          }).eq('id', legacy.id);
+          if (!error) {
+            legacy.name = spec.name;
+            legacy.description = spec.description;
+            mutated = true;
+            try {
+              await sb.from('channels').update({
+                display_name: spec.name,
+                description: `Private unit channel for ${spec.dropdownLabel}`,
+              }).eq('unit_id', legacy.id);
+            } catch {}
+          }
+        } else {
+          const { data: created, error } = await sb.from('units').insert({
+            name: spec.name,
+            description: spec.description,
+            lead_id: defaultLead,
+          }).select('id,name,description,lead_id').single();
+          if (!error && created) {
+            current.push(created);
+            mutated = true;
+          }
+        }
+      }
+
+      if (mutated) {
+        const { data: refreshed } = await sb.from('units').select('id,name,description,lead_id');
+        if (refreshed) current = refreshed;
+      }
+      return current;
+    } catch {
+      return existingUnits;
+    }
+  }
+
+  window.DS.unitOptionLabel = unitOptionLabel;
+  window.DS.sortUnitsCanonical = sortUnitsCanonical;
+
+  // Data loaders
+  async function loadPeople() {
+    const { data } = await sb
+      .from('profiles')
+      .select('id,email,full_name,phone,role,access_level,active,must_change_password,status,department,created_at')
+      .order('full_name');
+    return (data || []).filter(p => p.department !== '__deleted__');
+  }
+
   async function loadUnits() {
     const { data } = await sb.from('units').select('id,name,description,lead_id').order('name');
-    return data || [];
+    const synced = await ensureCoreUnits(data || []);
+    return sortUnitsCanonical(synced);
   }
+
   async function loadPositions() {
     const { data } = await sb.from('positions').select('id,title').order('title');
     return data || [];
   }
 
+  async function ensurePositionId(titleStr) {
+    const clean = String(titleStr || '').trim();
+    if (!clean) return null;
+    const { data: found } = await sb.from('positions').select('id').eq('title', clean).maybeSingle();
+    if (found?.id) return found.id;
+    const { data: created } = await sb.from('positions').insert({ title: clean }).select('id').single();
+    return created?.id || null;
+  }
+
   async function audit(action, target, oldv, newv) {
     try {
-      await sb.from('audit_log').insert({ actor_id: S.user.id, action, target, old_value: oldv == null ? null : String(oldv), new_value: newv == null ? null : String(newv) });
+      await sb.from('audit_log').insert({
+        actor_id: S.user.id,
+        action,
+        target,
+        old_value: oldv == null ? null : String(oldv),
+        new_value: newv == null ? null : String(newv),
+      });
     } catch (e) { /* audit is best-effort */ }
   }
 
-  // notify every admin (and optionally the subject)
-  // NOTE: supabase-js query builders are thenables, not Promises — they have no
-  // .catch(). Always await them inside a try/catch and inspect .error instead.
   async function notifyAdmins(subject, title, body, linkTab) {
     try {
       const { data: admins } = await sb.from('profiles').select('id').eq('access_level', 'Admin').eq('active', true);
       for (const a of (admins || [])) {
         if (a.id === subject) continue;
         try { await sb.from('notifications').insert({ user_id: a.id, type: 'admin', title, body: body || null, link_tab: linkTab || null }); }
-        catch (e) { /* notification is best-effort */ }
+        catch (e) { /* best-effort */ }
       }
     } catch (e) { /* best-effort */ }
   }
+
   async function notifyUser(userId, type, title, body, linkTab) {
     if (!userId) return;
     try { await sb.from('notifications').insert({ user_id: userId, type, title, body: body || null, link_tab: linkTab || null }); }
-    catch (e) { /* notification is best-effort — never block the save on it */ }
+    catch (e) { /* best-effort */ }
   }
 
   /* ============================================================
@@ -75,25 +231,27 @@
      ============================================================ */
   window.renderAdminDashboard = async function (v) {
     const date = todayLagos();
-    const people = await loadPeople();
+    const [people, units] = await Promise.all([loadPeople(), loadUnits()]);
     const active = people.filter(p => p.active !== false);
-    const [pending, todayReports, tasks, meetings, fb, blockers, scores] = await Promise.all([
+    const [pending, todayReports, tasks, meetings, fb, blockers, scores, umRes] = await Promise.all([
       sb.from('daily_reports').select('id', { count: 'exact', head: true }).in('status', ['Submitted']),
-      sb.from('daily_reports').select('id,user_id,status,is_late').eq('report_date', date),
+      sb.from('daily_reports').select('id,user_id,status,is_late,missed_report').eq('report_date', date),
       sb.from('tasks').select('id,title,status,due_date,assignee_id'),
-      sb.from('meetings').select('id,title,starts_at,meeting_date,start_time').gte('starts_at', new Date().toISOString()).order('starts_at').limit(5),
+      sb.from('meetings').select('id,title,starts_at,meeting_date,start_time,unit_id').gte('starts_at', new Date().toISOString()).order('starts_at').limit(5),
       sb.from('weekly_feedback').select('id,status,type').in('status', ['Submitted', 'Open']),
       sb.from('daily_reports').select('id,user_id,blockers').eq('report_date', date).not('blockers', 'is', null),
       sb.from('weekly_scores').select('user_id,weighted_total,manual_override,period_id,scored_at,periods:period_id(label,locked)').order('scored_at', { ascending: false }).limit(60),
+      sb.from('unit_members').select('user_id,unit_id'),
     ]);
 
+    const unitMap = Object.fromEntries(units.map(u => [u.id, u.name]));
+    const um = umRes.data || [];
     const allTasks = tasks.data || [];
     const overdue = allTasks.filter(t => t.status !== 'Done' && t.due_date && t.due_date < date);
     const submittedToday = (todayReports.data || []).length;
     const missedToday = (todayReports.data || []).filter(r => r.missed_report).length;
     const openBlockers = (blockers.data || []).filter(b => b.blockers && b.blockers.trim());
 
-    // per-member performance summary (latest weekly score per member)
     const latest = {};
     for (const s of (scores.data || [])) {
       if (!latest[s.user_id]) latest[s.user_id] = s;
@@ -108,58 +266,133 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Needs your attention</h3><button class="btn accent sm" data-go="review">Open review queue</button></div>
-        <div class="row"><div class="row-main"><div class="t">${pending.count || 0} daily reports waiting</div><div class="s">Approve with a score, or reject and ask for a resubmission.</div></div><button class="btn sm" data-go="review">Review</button></div>
-        <div class="row"><div class="row-main"><div class="t">${openBlockers.length} open blockers today</div><div class="s">Members flagged something they cannot move past.</div></div></div>
-        <div class="row"><div class="row-main"><div class="t">${(fb.data || []).length} ideas and problems awaiting a decision</div><div class="s">Approve, mark in progress, or reject with a reason.</div></div><button class="btn sm" data-go="ideas">Decide</button></div>
-        <div class="row"><div class="row-main"><div class="t">${overdue.length} overdue tasks</div><div class="s">Past due date and not done.</div></div><button class="btn sm" data-go="tasks">Open tasks</button></div>
+        <div class="card-head">
+          <div>
+            <h3>Needs your attention</h3>
+            <p class="small muted" style="margin-top:2px">Actionable items across daily reports, blockers, ideas, and deliverables</p>
+          </div>
+          <button class="btn accent sm" data-go="review">Open review queue</button>
+        </div>
+        <div class="row-list">
+          <div class="row">
+            <div class="row-main"><div class="t">${pending.count || 0} daily reports waiting</div><div class="s">Approve with a score, or reject and ask for a resubmission.</div></div>
+            <button class="btn sm" data-go="review">Review</button>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="t">${openBlockers.length} open blockers today</div><div class="s">Members flagged something preventing progress today.</div></div>
+            <span class="tag ${openBlockers.length ? 'alert' : 'muted-tag'}">${openBlockers.length} flagged</span>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="t">${(fb.data || []).length} ideas and problems awaiting a decision</div><div class="s">Approve, mark in progress, or reject with a clear reason.</div></div>
+            <button class="btn sm" data-go="ideas">Decide</button>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="t">${overdue.length} overdue tasks</div><div class="s">Deliverables past their due date and not yet completed.</div></div>
+            <button class="btn sm" data-go="tasks">Open tasks</button>
+          </div>
+        </div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
             <h3>Per-member performance</h3>
-            <p class="small muted" style="margin-top:2px">Latest scored week for active team members</p>
+            <p class="small muted" style="margin-top:2px">Latest scored period for active team members across units</p>
           </div>
-          <button class="btn sm ghost" data-go="scores">All scores</button>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn sm ghost" data-go="users">Manage users</button>
+            <button class="btn sm" data-go="scores">All scores</button>
+          </div>
         </div>
         ${active.length ? `
-          <div class="ds-list">
-            ${active.map(p => {
-              const s = latest[p.id];
-              const val = s ? (s.manual_override ?? s.weighted_total) : null;
-              const initials = window.DS.getInitials(nameOf(p));
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-avatar">${esc(initials)}</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${esc(nameOf(p))}</span>
-                        ${val != null ? `<span class="tag ok"><b>${val}/100</b></span>` : '<span class="tag muted-tag">Not scored</span>'}
-                        ${s ? (s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>') : ''}
-                      </div>
-                      <div class="ds-list-sub">
-                        <span>Period: <b>${s ? esc(s.periods?.label || '—') : 'No period yet'}</b></span>
-                        <span>·</span>
-                        <span>Role: ${esc(p.access_level || 'Member')}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button class="btn sm" data-go="scores">View</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="table-wrap">
+            <table class="ds">
+              <thead>
+                <tr>
+                  <th>Member</th>
+                  <th>Unit(s)</th>
+                  <th>Access</th>
+                  <th>Latest Period</th>
+                  <th>Period State</th>
+                  <th>Score</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${active.map(p => {
+                  const s = latest[p.id];
+                  const val = s ? (s.manual_override ?? s.weighted_total) : null;
+                  const initials = window.DS.getInitials(nameOf(p));
+                  const myUnits = um.filter(m => m.user_id === p.id).map(m => unitMap[m.unit_id]).filter(Boolean);
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-user">
+                          <div class="cell-avatar ${p.access_level === 'Admin' ? 'admin' : ''}">${esc(initials)}</div>
+                          <div class="cell-stack">
+                            <span class="cell-primary">${esc(nameOf(p))}</span>
+                            <span class="cell-secondary">${esc(p.email || '—')}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td class="col-nowrap">
+                        ${myUnits.length
+                          ? `<div class="cell-tags">${myUnits.map(un => `<span class="tag muted-tag">${esc(un)}</span>`).join('')}</div>`
+                          : '<span class="muted small">Unassigned</span>'}
+                      </td>
+                      <td class="col-nowrap"><span class="tag ${p.access_level === 'Admin' ? 'brand' : 'muted-tag'}">${esc(p.access_level || 'Member')}</span></td>
+                      <td class="col-nowrap">${s ? `<b>${esc(s.periods?.label || '—')}</b>` : '<span class="muted">No period yet</span>'}</td>
+                      <td class="col-nowrap">${s ? (s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>') : '<span class="muted">—</span>'}</td>
+                      <td class="col-nowrap">${val != null ? `<span class="tag ok"><b>${val}/100</b></span>` : '<span class="tag muted-tag">Not scored</span>'}</td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button class="btn sm" type="button" data-go="scores">Scores</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No members yet', 'Create users so the team can start reporting.', '<button class="btn primary sm" data-go="users">Create a user</button>')}
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Upcoming meetings</h3><button class="btn sm ghost" data-go="meetings">All meetings</button></div>
-        ${(meetings.data || []).length ? (meetings.data || []).map(raw => { const m = window.DS.meeting(raw); return `<div class="row"><div class="row-main"><div class="t">${esc(m.title)}</div><div class="s">${fmtDT(m.starts_at)}</div></div></div>`; }).join('')
-          : emptyState('No upcoming meetings', 'Create one and invite a unit or individual members.')}
+        <div class="card-head">
+          <div>
+            <h3>Upcoming meetings</h3>
+            <p class="small muted" style="margin-top:2px">Next scheduled team and unit syncs</p>
+          </div>
+          <button class="btn sm ghost" data-go="meetings">All meetings</button>
+        </div>
+        ${(meetings.data || []).length ? `
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Meeting</th>
+                  <th>Target Unit</th>
+                  <th>Date &amp; Time</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(meetings.data || []).map(raw => {
+                  const m = window.DS.meeting(raw);
+                  return `
+                    <tr>
+                      <td><span class="cell-primary">${esc(m.title)}</span></td>
+                      <td class="col-nowrap"><span class="tag muted-tag">${esc(unitMap[m.unit_id] || 'Everyone')}</span></td>
+                      <td class="col-nowrap">${fmtDT(m.starts_at)}</td>
+                      <td class="col-actions"><button class="btn sm" type="button" data-go="meetings">Open</button></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : emptyState('No upcoming meetings', 'Create one and invite a unit or individual members.')}
       </div>`;
 
     $$('[data-go]', v).forEach(b => b.addEventListener('click', () => window.DS.navigate(b.dataset.go)));
@@ -183,22 +416,21 @@
       sb.from('meeting_attendance').select('*').order('id', { ascending: true }),
     ]);
 
-    // meeting reports that have not been reviewed (no score marker)
     const { data: meetings } = await sb.from('meetings').select('id,title');
     const mmap = Object.fromEntries((meetings || []).map(m => [m.id, m]));
     const reviewedAtt = new Set((att || []).filter(a => a.scored).map(a => a.meeting_id + ':' + a.user_id));
 
     const items = [];
     for (const r of (reports || [])) {
-      items.push({ kind: 'daily', kindLabel: 'Daily report', id: r.id, ts: r.submitted_at, who: pmap[r.user_id], late: r.is_late, lateMin: r.late_minutes, missed: r.missed_report, title: 'Daily report · ' + fmtD(r.report_date), sub: (r.did_yesterday || r.doing_today || '').slice(0, 120) });
+      items.push({ kind: 'daily', kindLabel: 'Daily report', id: r.id, ts: r.submitted_at, who: pmap[r.user_id], late: r.is_late, lateMin: r.late_minutes, missed: r.missed_report, title: fmtD(r.report_date), sub: (r.doing_today || r.did_yesterday || '').slice(0, 120) });
     }
     for (const f of (feedback || [])) {
-      items.push({ kind: 'feedback', kindLabel: f.type === 'idea' ? 'Idea' : 'Problem', id: f.id, ts: f.created_at, who: pmap[f.user_id], late: false, title: (f.type === 'idea' ? 'Idea' : 'Problem') + (f.title ? ' · ' + f.title : ''), sub: (f.content || '').slice(0, 120), feedback: f });
+      items.push({ kind: 'feedback', kindLabel: f.type === 'idea' ? 'Idea' : 'Problem', id: f.id, ts: f.created_at, who: pmap[f.user_id], late: false, title: f.title || (f.type === 'idea' ? 'Weekly Idea' : 'Weekly Problem'), sub: (f.content || '').slice(0, 120), feedback: f });
     }
     for (const a of (att || [])) {
       if (reviewedAtt.has(a.meeting_id + ':' + a.user_id)) continue;
       if (!a.note || !a.note.trim()) continue;
-      items.push({ kind: 'meeting', kindLabel: 'Meeting', id: a.id, ts: a.created_at || new Date().toISOString(), who: pmap[a.user_id], late: false, title: 'Meeting report · ' + (mmap[a.meeting_id]?.title || 'Meeting'), sub: a.note.slice(0, 120), att: a });
+      items.push({ kind: 'meeting', kindLabel: 'Meeting report', id: a.id, ts: a.created_at || new Date().toISOString(), who: pmap[a.user_id], late: false, title: mmap[a.meeting_id]?.title || 'Meeting', sub: a.note.slice(0, 120), att: a });
     }
     items.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
 
@@ -231,7 +463,7 @@
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
               ${urgentCount ? `<span class="tag alert">${urgentCount} late / missed</span>` : ''}
-              ${pg.totalPages > 1 ? `<span class="tag muted-tag">${pg.curPage} / ${pg.totalPages}</span>` : ''}
+              <span class="tag muted-tag">Page ${pg.curPage} of ${pg.totalPages}</span>
             </div>
           </div>
 
@@ -258,46 +490,67 @@
             </div>
           </div>
 
-          <div id="rq-list">
           ${pg.items.length ? `
-            <div class="ds-list">
-              ${pg.items.map(it => {
-                const whoName = nameOf(it.who);
-                const initials = window.DS.getInitials(whoName);
-                const isUrgent = !!(it.late || it.missed);
-                return `
-                  <div class="ds-list-card rq-card ${isUrgent ? 'is-urgent' : ''}" data-kind="${it.kind}" data-who="${it.who?.id || ''}">
-                    <div class="ds-list-main">
-                      <div class="ds-list-avatar" title="${esc(whoName)}">${esc(initials)}</div>
-                      <div class="ds-list-content">
-                        <div class="ds-list-title-row">
-                          <span class="ds-list-title">${esc(it.title)}</span>
-                          <span class="tag ${it.kind === 'daily' ? 'brand' : 'muted-tag'}">${esc(it.kindLabel)}</span>
-                          ${it.late ? `<span class="tag alert">Late by ${lateBy(it.lateMin)}</span>` : ''}
-                          ${it.missed ? '<span class="tag alert">Missed</span>' : ''}
-                        </div>
-                        <div class="ds-list-sub">
-                          <span><b>${esc(whoName)}</b></span>
-                          <span>·</span>
-                          <span>Submitted ${fmtDT(it.ts)}</span>
-                        </div>
-                        ${it.sub ? `<div class="ds-list-snippet">${esc(it.sub)}</div>` : ''}
-                      </div>
-                    </div>
-                    <div class="ds-list-actions">
-                      <button type="button" class="btn accent sm" data-open="${it.kind}:${it.id}">Open &amp; score</button>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
+            <div class="table-shell">
+              <div class="table-wrap">
+                <table class="ds ds-wide">
+                  <thead>
+                    <tr>
+                      <th>Member</th>
+                      <th>Type</th>
+                      <th>Subject / Date</th>
+                      <th>Summary</th>
+                      <th>Timing</th>
+                      <th>Submitted</th>
+                      <th class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${pg.items.map(it => {
+                      const whoName = nameOf(it.who);
+                      const initials = window.DS.getInitials(whoName);
+                      return `
+                        <tr>
+                          <td>
+                            <div class="cell-user">
+                              <div class="cell-avatar">${esc(initials)}</div>
+                              <div class="cell-stack">
+                                <span class="cell-primary">${esc(whoName)}</span>
+                                <span class="cell-secondary">${esc(it.who?.email || '—')}</span>
+                              </div>
+                            </div>
+                          </td>
+                          <td class="col-nowrap">
+                            <span class="tag ${it.kind === 'daily' ? 'brand' : 'muted-tag'}">${esc(it.kindLabel)}</span>
+                          </td>
+                          <td class="col-nowrap"><span class="cell-primary">${esc(it.title)}</span></td>
+                          <td><div class="cell-snippet" title="${esc(it.sub || '')}">${esc(it.sub || '—')}</div></td>
+                          <td class="col-nowrap">
+                            ${it.missed
+                              ? '<span class="tag alert">Missed (0)</span>'
+                              : it.late
+                                ? `<span class="tag alert">Late by ${lateBy(it.lateMin)}</span>`
+                                : '<span class="tag ok">On time</span>'}
+                          </td>
+                          <td class="col-nowrap"><span class="cell-secondary">${fmtDT(it.ts)}</span></td>
+                          <td class="col-actions">
+                            <div class="cell-actions">
+                              <button type="button" class="btn accent sm" data-open="${it.kind}:${it.id}">Open &amp; score</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+              ${pg.renderBar('review')}
             </div>
           ` : emptyState(
             hasFilter ? 'No matching items' : 'Nothing to review',
             hasFilter ? 'Try switching the type filter or choosing another team member.' : 'Every submission has been handled. New reports land here automatically.',
             hasFilter ? '<button type="button" class="btn sm" id="rq-clear-filters">Clear filters</button>' : ''
           )}
-          </div>
-          ${pg.renderBar('review')}
         </div>`;
 
       $$('[data-rq-chip]', v).forEach(chip => chip.addEventListener('click', () => {
@@ -331,10 +584,9 @@
   };
 
   /* ── REVIEW & SCORE modal ── */
-  // Open the shared review shell in the modal and attach its listeners.
   function openShell(spec) {
     const { html, bind } = reviewShell(spec);
-    window.DS.modal.open(html);
+    window.DS.modal.open(html, { wide: true });
     setTimeout(bind, 0);
   }
 
@@ -351,14 +603,14 @@
       openShell({
         title: 'Daily report — ' + fmtD(r.report_date),
         meta: `${E(nameOf(who))} · submitted ${fmtDT(r.submitted_at)}`,
-        lateFlag: r.is_late ? `Late by ${lateBy(r.late_minutes)}` : '',
+        lateFlag: r.is_late ? lateBy(r.late_minutes) : '',
         missed: r.missed_report,
         body: `
           <dl class="kv">
             <dt>What I did yesterday</dt><dd>${E(r.did_yesterday || '—')}</dd>
             <dt>What I will do today</dt><dd>${E(r.doing_today || '—')}</dd>
             <dt>Blockers</dt><dd>${r.blockers ? E(r.blockers) : '<span class="muted">None</span>'}</dd>
-            <dt>Evidence</dt><dd>${r.evidence_url ? `<a href="${E(r.evidence_url)}" target="_blank" rel="noopener">Open link</a>` : '<span class="muted">None</span>'}</dd>
+            <dt>Evidence</dt><dd>${r.evidence_url ? `<a href="${E(r.evidence_url)}" target="_blank" rel="noopener">Open link ↗</a>` : '<span class="muted">None</span>'}</dd>
             <dt>Submission time</dt><dd>${fmtDT(r.submitted_at)}</dd>
           </dl>`,
         score: r.score, note: r.review_note || '',
@@ -484,9 +736,6 @@
     }
   }
 
-  // Shared review shell: score field starts EMPTY, approve / reject.
-  // Returns { html, bind } so the caller can inject the markup and then attach
-  // the listeners (the markup must be in the DOM before we can query it).
   function reviewShell(o) {
     const { esc: E } = window.DS;
     const html = `
@@ -502,7 +751,7 @@
         ${o.missed ? '<span class="tag alert">Missed report — recorded 0</span>' : ''}
         ${o.score != null ? `<span class="tag ok">Scored ${o.score}/100</span>` : '<span class="tag muted-tag">Not scored yet</span>'}
       </div>
-      <div class="card" style="padding:14px;margin-bottom:16px;background:var(--bg)">${o.body}</div>
+      <div style="margin-bottom:16px">${o.body}</div>
       ${o.disabled ? `<div class="error-box" style="margin-bottom:14px">${E(o.disabledNote || 'This item cannot be scored.')}</div>` : `
       <div class="field">
         <label class="label" for="rv-score">Score (0–100)</label>
@@ -521,7 +770,6 @@
       ${o.onDelete ? `<button class="btn ghost alert sm" style="width:100%;margin-top:12px" id="rv-del" type="button">Delete submission permanently</button>` : ''}
       <p class="tiny muted" style="margin-top:12px">The system never suggests a score — you decide. Late submissions are shown with their exact time and are not penalised automatically.</p>`}`;
 
-    // wiring, called by the caller once the markup is in the DOM
     const bind = () => {
       $('#rv-close')?.addEventListener('click', window.DS.modal.close);
       const save = $('#rv-save'), rej = $('#rv-reject'), sc = $('#rv-score'), nt = $('#rv-note'), del = $('#rv-del');
@@ -560,102 +808,578 @@
   }
 
   /* ============================================================
-     USERS
+     USERS (FULL CRUD: Create, Read, Update/Edit, Delete)
      ============================================================ */
   window.DS.registerRoute('users', {
-    title: 'Users', sub: 'Create accounts, set temporary passwords, promote to admin',
+    title: 'Users',
+    sub: 'Manage team directory, unit assignments, permissions, and account lifecycle',
+    action: () => `<button class="btn accent" type="button" id="hdr-add-user-btn">${IC.userPlus}<span>Add user</span></button>`,
     render: async (v) => { await window.renderUsersAdmin(v); },
   });
 
   window.renderUsersAdmin = async function (v) {
-    const [people, unitsRes, umRes, posRes] = await Promise.all([
+    const [people, units, umRes, positions] = await Promise.all([
       loadPeople(),
-      sb.from('units').select('id,name'),
+      loadUnits(),
       sb.from('unit_members').select('*'),
       loadPositions(),
     ]);
-    const units = unitsRes.data || [];
     const um = umRes.data || [];
     const unitMap = Object.fromEntries(units.map(u => [u.id, u.name]));
-    const posMap = Object.fromEntries((posRes || []).map(p => [p.id, p.title]));
+    const posMap = Object.fromEntries((positions || []).map(p => [p.id, p.title]));
+
     let userPage = 1;
     let userQuery = '';
     let userFilter = '';
+    let unitFilter = '';
+
+    const activeCount = people.filter(p => p.active !== false).length;
+    const adminCount = people.filter(p => p.access_level === 'Admin').length;
+    const assignedUserIds = new Set(um.map(m => m.user_id));
+    const assignedCount = people.filter(p => assignedUserIds.has(p.id)).length;
 
     v.innerHTML = `
+      <div class="stat-grid">
+        <div class="stat accent"><div class="num">${people.length}</div><div class="cap">Total users</div></div>
+        <div class="stat ok"><div class="num">${activeCount}</div><div class="cap">Active accounts</div></div>
+        <div class="stat"><div class="num">${adminCount}</div><div class="cap">Administrators</div></div>
+        <div class="stat"><div class="num">${assignedCount}<span class="muted" style="font-size:16px">/${people.length}</span></div><div class="cap">Assigned to units</div></div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>Invite / create a user</h3>
-            <p class="small muted" style="margin-top:2px">Provision a team account with a temporary password and optional unit placement</p>
+            <h3>Team directory</h3>
+            <p class="small muted" id="users-count-sub" style="margin-top:2px">${people.length} user${people.length === 1 ? '' : 's'} registered in workspace</p>
           </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="tag muted-tag" id="users-pg-tag">Page 1 of 1</span>
+            <button type="button" class="btn primary sm" id="card-add-user-btn">+ New user</button>
+          </div>
+        </div>
+
+        <div class="rq-toolbar">
+          <div class="filter-chips" role="tablist" aria-label="Filter team members">
+            <button type="button" class="filter-chip active" data-uf-chip=""><span>All</span><span class="chip-count">${people.length}</span></button>
+            <button type="button" class="filter-chip" data-uf-chip="Admin"><span>Admins</span><span class="chip-count">${adminCount}</span></button>
+            <button type="button" class="filter-chip" data-uf-chip="Member"><span>Members</span><span class="chip-count">${people.filter(p => p.access_level !== 'Admin' && p.active !== false).length}</span></button>
+            <button type="button" class="filter-chip" data-uf-chip="inactive"><span>Deactivated</span><span class="chip-count">${people.filter(p => p.active === false).length}</span></button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <select class="input" id="u-unit-filter" style="min-height:38px;width:auto;min-width:190px" aria-label="Filter by unit">
+              <option value="">All units</option>
+              ${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}
+              <option value="__unassigned__">Unassigned</option>
+            </select>
+            <input type="search" class="input" id="u-q" placeholder="Search name, email, phone, role…" style="min-height:38px;width:230px;max-width:100%" aria-label="Search users">
+          </div>
+        </div>
+
+        <div id="users-list-body"></div>
+      </div>
+    `;
+
+    // ── CREATE USER MODAL ──
+    const openCreateUserModal = () => {
+      window.DS.modal.open(`
+        <div class="modal-head">
+          <div>
+            <h2 style="margin:0 0 4px">Create &amp; invite user</h2>
+            <p class="muted small" style="margin:0">Provision a pre-confirmed workspace account with temporary credentials and unit placement.</p>
+          </div>
+          <button type="button" class="btn sm ghost" id="nu-close-x" aria-label="Close" style="padding:4px 8px">✕</button>
         </div>
         <form id="nu-form" novalidate>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px">
-            <div class="field"><label class="label" for="nu-name">Full name</label><input class="input" id="nu-name" required placeholder="e.g. Alex Johnson"></div>
-            <div class="field"><label class="label" for="nu-email">Work email</label><input class="input" id="nu-email" type="email" required placeholder="alex@company.com"></div>
+            <div class="field">
+              <label class="label" for="nu-name">Full name *</label>
+              <input class="input" id="nu-name" required placeholder="e.g. Alex Johnson">
+            </div>
+            <div class="field">
+              <label class="label" for="nu-email">Work email *</label>
+              <input class="input" id="nu-email" type="email" required placeholder="alex@company.com">
+            </div>
+            <div class="field">
+              <label class="label" for="nu-phone">Phone number</label>
+              <input class="input" id="nu-phone" type="tel" placeholder="+234 800 000 0000">
+            </div>
             <div class="field">
               <div class="pw-label-row">
-                <label class="label" for="nu-pass" style="margin-bottom:0">Temporary password</label>
+                <label class="label" for="nu-pass" style="margin-bottom:0">Temporary password *</label>
                 <div class="pw-label-actions">
                   <button type="button" class="btn ghost sm" id="nu-gen-pw" style="min-height:auto;padding:2px 8px;font-size:11px;color:var(--brand-ink)">Generate</button>
                   <button type="button" class="btn ghost sm" id="nu-toggle-pw" style="min-height:auto;padding:2px 8px;font-size:11px">Hide</button>
                 </div>
               </div>
-              <input class="input" id="nu-pass" type="text" required minlength="6" placeholder="At least 6 characters">
+              <input class="input" id="nu-pass" type="text" required minlength="6" value="${esc(window.DS.generateTempPassword())}" placeholder="At least 6 characters">
             </div>
-            <div class="field"><label class="label" for="nu-role">Access level</label><select class="input" id="nu-role"><option>Member</option><option>Admin</option></select></div>
-            <div class="field"><label class="label" for="nu-unit">Assign to unit</label><select class="input" id="nu-unit"><option value="">None yet</option>${units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></div>
-            <div class="field"><label class="label" for="nu-position">Role in unit</label><input class="input" id="nu-position" placeholder="e.g. Lead, Analyst"></div>
+            <div class="field">
+              <label class="label" for="nu-role">Access level</label>
+              <select class="input" id="nu-role">
+                <option value="Member">Member</option>
+                <option value="Admin">Admin</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="nu-unit">Assign to unit</label>
+              <select class="input" id="nu-unit">
+                <option value="">None yet</option>
+                ${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label class="label" for="nu-position">Job title / role in unit</label>
+            <input class="input" id="nu-position" placeholder="e.g. Software Engineer, Growth Lead, Operations Coordinator">
           </div>
           <div class="error-box hidden" id="nu-error" style="margin-bottom:14px" role="alert" aria-live="polite"></div>
-          <button class="btn accent" id="nu-submit-btn" type="submit">Create &amp; invite user</button>
-          <p class="tiny muted" style="margin-top:10px">The user signs in with the temporary password and must set a new one before accessing the workspace.</p>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="nu-cancel-btn">Cancel</button>
+            <button class="btn accent" id="nu-submit-btn" type="submit">Create &amp; invite user</button>
+          </div>
+          <p class="tiny muted" style="margin-top:10px">The user signs in with the temporary password and is prompted to choose a personal password on first sign-in.</p>
         </form>
-      </div>
+      `, { wide: true });
 
-      <div class="card">
-        <div class="card-head">
+      $('#nu-close-x')?.addEventListener('click', window.DS.modal.close);
+      $('#nu-cancel-btn')?.addEventListener('click', window.DS.modal.close);
+      $('#nu-gen-pw')?.addEventListener('click', () => {
+        const inp = $('#nu-pass');
+        if (inp) {
+          inp.value = window.DS.generateTempPassword();
+          inp.type = 'text';
+          const tog = $('#nu-toggle-pw');
+          if (tog) tog.textContent = 'Hide';
+        }
+      });
+      $('#nu-toggle-pw')?.addEventListener('click', () => {
+        const inp = $('#nu-pass');
+        const tog = $('#nu-toggle-pw');
+        if (!inp) return;
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        if (tog) tog.textContent = show ? 'Hide' : 'Show';
+      });
+
+      $('#nu-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const err = $('#nu-error');
+        const submitBtn = $('#nu-submit-btn');
+        err.classList.add('hidden'); err.classList.remove('show');
+
+        const full_name = $('#nu-name').value.trim();
+        const email = $('#nu-email').value.trim();
+        const phone = $('#nu-phone').value.trim() || null;
+        const password = $('#nu-pass').value;
+        const access_level = $('#nu-role').value;
+        const unit_id = $('#nu-unit').value || null;
+        const position_title = ($('#nu-position').value || '').trim() || null;
+
+        if (!full_name || !email || !password) {
+          err.textContent = 'Full name, work email, and temporary password are required.';
+          err.classList.remove('hidden'); err.classList.add('show');
+          return;
+        }
+        if (password.length < 6) {
+          err.textContent = 'Temporary password must be at least 6 characters.';
+          err.classList.remove('hidden'); err.classList.add('show');
+          return;
+        }
+
+        if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Creating account…'; }
+        const res = await fetch(EDGE_USER_FN, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.session?.access_token || '') },
+          body: JSON.stringify({
+            action: 'create',
+            email, password, full_name, phone,
+            role: position_title || access_level,
+            access_level,
+            unit_id,
+            position_title,
+          }),
+        });
+        let body = {};
+        try { body = await res.json(); } catch {}
+        if (!res.ok) {
+          err.textContent = body.error || 'Could not create the user account.';
+          err.classList.remove('hidden'); err.classList.add('show');
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Create & invite user'; }
+          return;
+        }
+
+        const newId = body.user?.id;
+        if (newId) {
+          await sb.from('profiles').update({
+            full_name,
+            phone,
+            role: position_title || access_level,
+            access_level,
+            must_change_password: true,
+            active: true,
+            status: 'active',
+          }).eq('id', newId);
+
+          if (unit_id) {
+            const posId = await ensurePositionId(position_title);
+            await sb.from('unit_members').upsert({
+              user_id: newId,
+              unit_id,
+              position_id: posId,
+            }, { onConflict: 'user_id,unit_id' });
+          }
+          await audit('user_created', 'profiles:' + newId, null, email);
+        }
+
+        const assignedUnitObj = units.find(u => u.id === unit_id);
+        const inviteMsg = `Welcome to Nodaar Team Hub!\nSign in URL: ${window.location.origin}\nEmail: ${email}\nTemporary password: ${password}\n(You will be prompted to set a new password on first login.)`;
+        window.DS.modal.open(`
+          <div class="modal-head">
+            <div>
+              <h2 style="margin:0 0 4px">User account ready</h2>
+              <p class="muted small" style="margin:0">Share these temporary credentials with ${esc(full_name)}.</p>
+            </div>
+            <button type="button" class="btn sm ghost" id="inv-done-x" aria-label="Close" style="padding:4px 8px">✕</button>
+          </div>
+          <div class="details-sheet">
+            <div class="details-row"><div class="details-label">Full name</div><div class="details-val">${esc(full_name)}</div></div>
+            <div class="details-row"><div class="details-label">Work email</div><div class="details-val">${esc(email)}</div></div>
+            ${phone ? `<div class="details-row"><div class="details-label">Phone</div><div class="details-val">${esc(phone)}</div></div>` : ''}
+            <div class="details-row"><div class="details-label">Access level</div><div class="details-val"><span class="tag brand">${esc(access_level)}</span></div></div>
+            <div class="details-row"><div class="details-label">Assigned unit</div><div class="details-val">${assignedUnitObj ? esc(unitOptionLabel(assignedUnitObj)) : '<span class="muted">None assigned</span>'}</div></div>
+            ${position_title ? `<div class="details-row"><div class="details-label">Role / title</div><div class="details-val">${esc(position_title)}</div></div>` : ''}
+            <div class="details-row"><div class="details-label">Temp password</div><div class="details-val"><code style="font-size:14px;font-weight:800;background:var(--brand-50);color:var(--brand-ink);padding:3px 10px;border-radius:6px;border:1px solid var(--brand-200)">${esc(password)}</code></div></div>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="inv-done-btn">Done</button>
+            <button type="button" class="btn accent" id="inv-copy-btn">Copy invite credentials</button>
+          </div>
+        `);
+        const closeAndReload = () => { window.DS.modal.close(); window.DS.navigate('users'); };
+        $('#inv-done-x')?.addEventListener('click', closeAndReload);
+        $('#inv-done-btn')?.addEventListener('click', closeAndReload);
+        $('#inv-copy-btn')?.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(inviteMsg);
+            toast('✓ Invite credentials copied to clipboard.');
+          } catch {
+            toast('Copy the temporary password above before closing.');
+          }
+        });
+      });
+    };
+
+    // ── UPDATE / EDIT USER DETAILS MODAL ──
+    const openEditUserModal = (userId) => {
+      const p = people.find(x => x.id === userId);
+      if (!p) return;
+      const isSelf = p.id === S.user.id;
+      const myMemberships = um.filter(m => m.user_id === p.id);
+      const myUnitIds = new Set(myMemberships.map(m => m.unit_id));
+      const firstPosId = myMemberships.find(m => m.position_id)?.position_id;
+      const currentRoleTitle = (firstPosId && posMap[firstPosId])
+        || (p.role && !['Member', 'Admin'].includes(p.role) ? p.role : '');
+
+      window.DS.modal.open(`
+        <div class="modal-head">
           <div>
-            <h3>Team members</h3>
-            <p class="small muted" id="users-count-sub" style="margin-top:2px">${people.length} user${people.length === 1 ? '' : 's'} registered in system</p>
+            <h2 style="margin:0 0 4px">Edit user details</h2>
+            <p class="muted small" style="margin:0">Update profile information, unit placements, role title, and workspace permissions for <b>${esc(nameOf(p))}</b>.</p>
           </div>
-          <span class="tag muted-tag" id="users-pg-tag">1 / 1</span>
+          <button type="button" class="btn sm ghost" id="eu-usr-close" aria-label="Close" style="padding:4px 8px">✕</button>
         </div>
-        <div class="rq-toolbar">
-          <div class="filter-chips" role="tablist" aria-label="Filter team members">
-            <button type="button" class="filter-chip active" data-uf-chip=""><span>All</span><span class="chip-count">${people.length}</span></button>
-            <button type="button" class="filter-chip" data-uf-chip="Admin"><span>Admins</span><span class="chip-count">${people.filter(p => p.access_level === 'Admin').length}</span></button>
-            <button type="button" class="filter-chip" data-uf-chip="Member"><span>Members</span><span class="chip-count">${people.filter(p => p.access_level !== 'Admin' && p.active !== false).length}</span></button>
-            <button type="button" class="filter-chip" data-uf-chip="inactive"><span>Deactivated</span><span class="chip-count">${people.filter(p => p.active === false).length}</span></button>
+        <form id="eu-usr-form" novalidate>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px">
+            <div class="field">
+              <label class="label" for="eu-usr-name">Full name *</label>
+              <input class="input" id="eu-usr-name" required value="${esc(p.full_name || '')}" placeholder="Full name">
+            </div>
+            <div class="field">
+              <label class="label" for="eu-usr-email">Work email *</label>
+              <input class="input" id="eu-usr-email" type="email" required value="${esc(p.email || '')}" placeholder="user@company.com">
+            </div>
+            <div class="field">
+              <label class="label" for="eu-usr-phone">Phone number</label>
+              <input class="input" id="eu-usr-phone" type="tel" value="${esc(p.phone || '')}" placeholder="+234 800 000 0000">
+            </div>
+            <div class="field">
+              <label class="label" for="eu-usr-job">Job title / unit role</label>
+              <input class="input" id="eu-usr-job" list="eu-pos-datalist" value="${esc(currentRoleTitle)}" placeholder="e.g. Lead Engineer, Growth Analyst">
+              <datalist id="eu-pos-datalist">
+                ${positions.map(pos => `<option value="${esc(pos.title)}"></option>`).join('')}
+              </datalist>
+            </div>
+            <div class="field">
+              <label class="label" for="eu-usr-access">Access level</label>
+              <select class="input" id="eu-usr-access" ${isSelf ? 'disabled' : ''}>
+                <option value="Member" ${p.access_level !== 'Admin' ? 'selected' : ''}>Member</option>
+                <option value="Admin" ${p.access_level === 'Admin' ? 'selected' : ''}>Admin</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="eu-usr-status">Account status</label>
+              <select class="input" id="eu-usr-status" ${isSelf ? 'disabled' : ''}>
+                <option value="active" ${p.active !== false ? 'selected' : ''}>Active</option>
+                <option value="inactive" ${p.active === false ? 'selected' : ''}>Deactivated</option>
+              </select>
+            </div>
           </div>
-          <div class="rq-who-wrap">
-            <input type="search" class="input" id="u-q" placeholder="Search name or email…" style="min-height:38px" aria-label="Search users">
-          </div>
-        </div>
-        <div id="users-list-body"></div>
-      </div>
-    `;
 
+          <div class="field">
+            <label class="label">Assigned units (select one or more)</label>
+            <div class="checklist" style="max-height:200px">
+              ${units.map(u => `
+                <label>
+                  <input type="checkbox" data-eu-unit="${u.id}" ${myUnitIds.has(u.id) ? 'checked' : ''}>
+                  <span style="display:flex;flex-direction:column;min-width:0">
+                    <span style="font-size:13.5px;font-weight:700;color:var(--ink)">${esc(unitOptionLabel(u))}</span>
+                    ${u.description ? `<span class="tiny muted" style="line-height:1.35">${esc(u.description)}</span>` : ''}
+                  </span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom:14px">
+            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;font-weight:600;color:var(--ink)">
+              <input type="checkbox" id="eu-usr-forcepw" style="width:17px;height:17px;accent-color:var(--brand)" ${p.must_change_password ? 'checked' : ''}>
+              <span>Require user to set a new password on next sign-in</span>
+            </label>
+          </div>
+
+          ${isSelf ? `<p class="tiny muted" style="margin-bottom:12px">Note: Your own access level and active state are locked to prevent accidental self-lockout.</p>` : ''}
+          <div class="error-box hidden" id="eu-usr-err" style="margin-bottom:14px" role="alert" aria-live="polite"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="eu-usr-cancel">Cancel</button>
+            <button type="submit" class="btn primary" id="eu-usr-save">Save changes</button>
+          </div>
+        </form>
+      `, { wide: true });
+
+      $('#eu-usr-close')?.addEventListener('click', window.DS.modal.close);
+      $('#eu-usr-cancel')?.addEventListener('click', window.DS.modal.close);
+      $('#eu-usr-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errEl = $('#eu-usr-err');
+        const saveBtn = $('#eu-usr-save');
+        errEl?.classList.add('hidden'); errEl?.classList.remove('show');
+
+        const full_name = ($('#eu-usr-name')?.value || '').trim();
+        const email = ($('#eu-usr-email')?.value || '').trim();
+        const phone = ($('#eu-usr-phone')?.value || '').trim() || null;
+        const jobTitle = ($('#eu-usr-job')?.value || '').trim();
+        const access_level = isSelf ? p.access_level : ($('#eu-usr-access')?.value || 'Member');
+        const isActive = isSelf ? true : ($('#eu-usr-status')?.value !== 'inactive');
+        const must_change_password = Boolean($('#eu-usr-forcepw')?.checked);
+        const pickedUnitIds = $$('input[data-eu-unit]:checked', $('#modal-box')).map(cb => cb.dataset.euUnit);
+
+        if (!full_name || !email) {
+          if (errEl) {
+            errEl.textContent = 'Full name and work email are required.';
+            errEl.classList.remove('hidden'); errEl.classList.add('show');
+          }
+          return;
+        }
+
+        if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving changes…'; }
+
+        try {
+          // 1. If email changed, sync auth.users email via RPC or Edge Function when available
+          if (email.toLowerCase() !== String(p.email || '').toLowerCase()) {
+            const rpcRes = await sb.rpc('admin_update_user_email', { target_user_id: p.id, new_email: email });
+            if (rpcRes.error) {
+              try {
+                await fetch(EDGE_USER_FN, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.session?.access_token || '') },
+                  body: JSON.stringify({ action: 'update', user_id: p.id, email, full_name, phone, role: jobTitle || access_level, access_level, active: isActive, must_change_password }),
+                });
+              } catch {}
+            }
+          }
+
+          // 2. Update profile row
+          const profilePatch = {
+            full_name,
+            email,
+            phone,
+            role: jobTitle || access_level,
+            access_level,
+            active: isActive,
+            status: isActive ? 'active' : 'inactive',
+            must_change_password,
+          };
+          const { error: upErr } = await sb.from('profiles').update(profilePatch).eq('id', p.id);
+          if (upErr) throw upErr;
+
+          // 3. Sync unit memberships and unit position
+          const posId = await ensurePositionId(jobTitle);
+          const pickedSet = new Set(pickedUnitIds);
+          const toDelete = myMemberships.filter(m => !pickedSet.has(m.unit_id)).map(m => m.id);
+          if (toDelete.length) {
+            await sb.from('unit_members').delete().in('id', toDelete);
+          }
+          if (pickedUnitIds.length) {
+            const upsertRows = pickedUnitIds.map(uid => {
+              const existingRow = myMemberships.find(m => m.unit_id === uid);
+              return {
+                user_id: p.id,
+                unit_id: uid,
+                position_id: jobTitle ? posId : (existingRow?.position_id || null),
+              };
+            });
+            const { error: umErr } = await sb.from('unit_members').upsert(upsertRows, { onConflict: 'user_id,unit_id' });
+            if (umErr) throw umErr;
+          }
+
+          if (isSelf) {
+            S.profile = { ...S.profile, ...profilePatch };
+            window.DS.renderNav?.();
+          }
+
+          await audit('user_updated', 'profiles:' + p.id, `${p.full_name} (${p.access_level})`, `${full_name} (${access_level})`);
+          window.DS.modal.close();
+          toast('✓ User details updated.');
+          window.DS.navigate('users');
+        } catch (err) {
+          if (errEl) {
+            errEl.textContent = err?.message || 'Could not update user details.';
+            errEl.classList.remove('hidden'); errEl.classList.add('show');
+          }
+          if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save changes'; }
+        }
+      });
+    };
+
+    // ── DELETE USER ──
+    const deleteUser = async (userId) => {
+      const person = people.find(x => x.id === userId);
+      if (!person) return;
+      if (person.id === S.user.id) {
+        return toast('You cannot delete your own active administrator account.', true);
+      }
+      if (person.access_level === 'Admin' && person.active !== false) {
+        const otherActiveAdmins = people.filter(x => x.id !== person.id && x.access_level === 'Admin' && x.active !== false);
+        if (!otherActiveAdmins.length) {
+          return toast('Cannot delete the last remaining active administrator.', true);
+        }
+      }
+
+      const ok = await window.DS.confirmModal({
+        title: 'Delete user account',
+        message: `Permanently delete ${nameOf(person)} (${person.email || 'no email'})? Their workspace access, unit placements, and user record will be removed. This action cannot be undone.`,
+        confirmLabel: 'Delete user permanently',
+        isAlert: true,
+      });
+      if (!ok) return;
+
+      try {
+        let deleted = false;
+
+        // 1. Try SECURITY DEFINER RPC (deletes from auth.users + public.profiles cleanly)
+        const rpcRes = await sb.rpc('admin_delete_user', { target_user_id: userId });
+        if (!rpcRes.error && rpcRes.data === true) {
+          deleted = true;
+        }
+
+        // 2. Try Edge Function delete action
+        if (!deleted) {
+          try {
+            const ef = await fetch(EDGE_USER_FN, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.session?.access_token || '') },
+              body: JSON.stringify({ action: 'delete', user_id: userId }),
+            });
+            if (ef.ok) {
+              const efBody = await ef.json().catch(() => ({}));
+              if (efBody.ok) deleted = true;
+            }
+          } catch {}
+        }
+
+        // 3. Direct relational cleanup + profiles delete
+        if (!deleted) {
+          await Promise.allSettled([
+            sb.from('unit_members').delete().eq('user_id', userId),
+            sb.from('task_assignees').delete().eq('user_id', userId),
+            sb.from('channel_members').delete().eq('user_id', userId),
+            sb.from('units').update({ lead_id: null }).eq('lead_id', userId),
+            sb.from('tasks').update({ assignee_id: null }).eq('assignee_id', userId),
+            sb.from('meetings').update({ organizer_id: null }).eq('organizer_id', userId),
+            sb.from('okrs').update({ owner_id: null }).eq('owner_id', userId),
+          ]);
+          const { data: delRows, error: delErr } = await sb.from('profiles').delete().eq('id', userId).select('id');
+          if (!delErr && delRows && delRows.length > 0) {
+            deleted = true;
+          }
+        }
+
+        // 4. Fallback archive/revoke if schema.v14 SQL has not yet been applied on Supabase
+        if (!deleted) {
+          const { error: archErr } = await sb.from('profiles').update({
+            active: false,
+            status: 'inactive',
+            department: '__deleted__',
+          }).eq('id', userId);
+          if (archErr) throw archErr;
+        }
+
+        await audit('user_deleted', 'profiles:' + userId, `${nameOf(person)} <${person.email || ''}>`, null);
+        toast(`✓ Deleted user ${nameOf(person)}.`);
+        window.DS.navigate('users');
+      } catch (err) {
+        toast(err?.message || 'Could not delete user account.', true);
+      }
+    };
+
+    // ── RESET PASSWORD ──
     const resetUserPassword = async (userId) => {
       const person = people.find(x => x.id === userId);
       const pw = await window.DS.promptModal({
         title: 'Reset temporary password',
-        subtitle: person ? `User: ${nameOf(person)}` : '',
+        subtitle: person ? `User: ${nameOf(person)} (${person.email || ''})` : '',
         label: 'New temporary password',
         placeholder: 'At least 6 characters',
-        type: 'password',
+        type: 'text',
+        defaultValue: window.DS.generateTempPassword(),
         minLength: 6,
         confirmLabel: 'Reset password',
       });
       if (!pw) return;
-      const { error } = await sb.auth.admin.setUserPassword
-        ? await sb.auth.admin.setUserPassword(userId, pw)
-        : await sb.auth.admin.updateUserById(userId, { password: pw });
-      if (error) return toast(error.message, true);
+
+      let resetOk = false;
+      const rpcRes = await sb.rpc('admin_reset_user_password', { target_user_id: userId, new_password: pw });
+      if (!rpcRes.error && rpcRes.data === true) {
+        resetOk = true;
+      }
+
+      if (!resetOk) {
+        try {
+          const ef = await fetch(EDGE_USER_FN, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.session?.access_token || '') },
+            body: JSON.stringify({ action: 'reset_password', user_id: userId, password: pw }),
+          });
+          if (ef.ok) {
+            const efBody = await ef.json().catch(() => ({}));
+            if (efBody.ok) resetOk = true;
+          }
+        } catch {}
+      }
+
+      if (!resetOk && sb.auth?.admin?.updateUserById) {
+        const { error } = await sb.auth.admin.updateUserById(userId, { password: pw });
+        if (!error) resetOk = true;
+      }
+
+      if (!resetOk) {
+        return toast('Run supabase/schema.v14.units-and-users-crud.sql in Supabase SQL Editor to enable direct password resets.', true);
+      }
+
       await sb.from('profiles').update({ must_change_password: true }).eq('id', userId);
       await audit('user_password_reset', 'profiles:' + userId);
-      toast(`✓ Password reset: ${pw}`);
+      toast(`✓ Temporary password set: ${pw}`);
+      window.DS.navigate('users');
     };
 
     const promoteUser = async (userId) => {
@@ -670,154 +1394,241 @@
       const { error } = await sb.from('profiles').update({ access_level: 'Member' }).eq('id', userId);
       if (error) return toast(error.message, true);
       await audit('user_demoted', 'profiles:' + userId, 'Admin', 'Member');
-      toast('Changed to member.', true);
+      toast('Changed to member.');
       window.DS.navigate('users');
     };
 
     const toggleUserActive = async (userId, isActive) => {
-      const { error } = await sb.from('profiles').update({ active: !isActive }).eq('id', userId);
+      const { error } = await sb.from('profiles').update({
+        active: !isActive,
+        status: !isActive ? 'active' : 'inactive',
+      }).eq('id', userId);
       if (error) return toast(error.message, true);
       await audit(isActive ? 'user_deactivated' : 'user_reactivated', 'profiles:' + userId);
       toast(isActive ? '✓ Account deactivated.' : '✓ Account reactivated.');
       window.DS.navigate('users');
     };
 
+    // ── VIEW USER DETAILS MODAL ──
     const openUserModal = (userId) => {
       const p = people.find(x => x.id === userId);
       if (!p) return;
-      const myUnits = um.filter(u => u.user_id === p.id).map(u => {
+      const isSelf = p.id === S.user.id;
+      const myUnitsHtml = um.filter(u => u.user_id === p.id).map(u => {
         const un = unitMap[u.unit_id];
         const pos = posMap[u.position_id];
-        return un ? (pos ? `${un} (${pos})` : un) : null;
+        if (!un) return null;
+        return `<span class="tag">${esc(un)}${pos ? ` · <span class="muted">${esc(pos)}</span>` : ''}</span>`;
       }).filter(Boolean);
+
+      const jobTitle = p.role && !['Member', 'Admin'].includes(p.role) ? p.role : (
+        um.filter(u => u.user_id === p.id).map(u => posMap[u.position_id]).find(Boolean) || p.access_level || 'Member'
+      );
+
+      const badges = [
+        `<span class="tag ${p.access_level === 'Admin' ? 'brand' : 'muted-tag'}">${esc(p.access_level || 'Member')}</span>`,
+        p.active === false ? '<span class="tag alert">Deactivated</span>' : '<span class="tag ok">Active</span>',
+        p.must_change_password ? '<span class="tag muted-tag">Temp password</span>' : '',
+      ].filter(Boolean).join('');
+
       const actions = [
+        { label: 'Edit details', className: 'primary', onClick: () => openEditUserModal(p.id) },
         { label: 'Reset password', onClick: () => resetUserPassword(p.id) },
-        p.access_level === 'Admin'
-          ? (p.id === S.user.id ? null : { label: 'Make member', onClick: () => demoteUser(p.id) })
-          : { label: 'Make admin', onClick: () => promoteUser(p.id) },
-        p.id === S.user.id ? null : {
+        isSelf ? null : {
           label: p.active === false ? 'Reactivate' : 'Deactivate',
-          className: p.active === false ? '' : 'alert',
           onClick: () => toggleUserActive(p.id, p.active !== false),
-        }
+        },
+        isSelf ? null : {
+          label: 'Delete user',
+          className: 'alert',
+          onClick: () => deleteUser(p.id),
+        },
       ];
+
       window.DS.showDetailsModal({
         title: nameOf(p),
         subtitle: p.email || 'No email registered',
-        badgeHtml: p.access_level === 'Admin' ? '<span class="tag">Admin</span>' : '<span class="tag muted-tag">Member</span>',
+        avatarInitials: window.DS.getInitials(nameOf(p)),
+        badgeHtml: badges,
+        wide: true,
         rows: [
           { label: 'Full name', value: nameOf(p) },
           { label: 'Work email', value: p.email || '—' },
-          { label: 'Phone', value: p.phone || '—' },
-          { label: 'Access level', value: p.access_level || 'Member' },
-          { label: 'Assigned units', value: myUnits.length ? myUnits.join(', ') : 'None assigned yet' },
+          { label: 'Phone number', value: p.phone || 'Not provided' },
+          { label: 'Job title / role', value: jobTitle },
+          { label: 'Access level', isHtml: true, value: `<span class="tag ${p.access_level === 'Admin' ? 'brand' : 'muted-tag'}">${esc(p.access_level || 'Member')}</span>` },
+          { label: 'Assigned units', isHtml: true, value: myUnitsHtml.length ? myUnitsHtml.join(' ') : '<span class="muted">No unit assigned yet</span>' },
           { label: 'Account status', isHtml: true, value: p.active === false ? '<span class="tag alert">Deactivated</span>' : '<span class="tag ok">Active</span>' },
-          { label: 'Password status', value: p.must_change_password ? 'Temporary password (must change upon login)' : 'Password configured' },
-          { label: 'User ID', value: p.id }
+          { label: 'Password status', value: p.must_change_password ? 'Temporary password active (must change on sign-in)' : 'Personal password configured' },
+          { label: 'Joined date', value: p.created_at ? fmtDT(p.created_at) : '—' },
+          { label: 'User ID', value: p.id },
         ],
-        actions
+        actions,
       });
     };
 
     function renderUsersList() {
       const filtered = people.filter(p => {
-        const hay = `${p.full_name || ''} ${p.email || ''}`.toLowerCase();
+        const myUnitRecords = um.filter(u => u.user_id === p.id);
+        const myUnitNames = myUnitRecords.map(u => unitMap[u.unit_id] || '').join(' ');
+        const hay = `${p.full_name || ''} ${p.email || ''} ${p.phone || ''} ${p.role || ''} ${myUnitNames}`.toLowerCase();
         const matchQ = !userQuery || hay.includes(userQuery);
         const matchF = !userFilter
           || (userFilter === 'Admin' && p.access_level === 'Admin')
           || (userFilter === 'Member' && p.access_level !== 'Admin' && p.active !== false)
           || (userFilter === 'inactive' && p.active === false);
-        return matchQ && matchF;
+        const matchU = !unitFilter
+          || (unitFilter === '__unassigned__' && myUnitRecords.length === 0)
+          || myUnitRecords.some(m => m.unit_id === unitFilter);
+        return matchQ && matchF && matchU;
       });
+
       const pg = window.DS.paginate(filtered, userPage, 25);
       const sub = $('#users-count-sub', v);
-      if (sub) sub.textContent = (userQuery || userFilter)
-        ? `${filtered.length} matching user${filtered.length === 1 ? '' : 's'}`
-        : `${people.length} user${people.length === 1 ? '' : 's'} registered in system`;
+      if (sub) {
+        sub.textContent = (userQuery || userFilter || unitFilter)
+          ? `${filtered.length} matching user${filtered.length === 1 ? '' : 's'} of ${people.length}`
+          : `${people.length} user${people.length === 1 ? '' : 's'} registered in workspace`;
+      }
       const pgTag = $('#users-pg-tag', v);
-      if (pgTag) pgTag.textContent = `${pg.curPage} / ${pg.totalPages}`;
+      if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
 
       const body = $('#users-list-body', v);
       if (!body) return;
+
       body.innerHTML = pg.items.length ? `
-        <div class="ds-list">
-          ${pg.items.map(p => {
-            const myUnits = um.filter(u => u.user_id === p.id).map(u => unitMap[u.unit_id]).filter(Boolean);
-            const initials = window.DS.getInitials(nameOf(p));
-            const actions = [
-              { label: 'View user details', icon: '👤', attrs: `data-view-user="${p.id}"` },
-              { divider: true },
-              { label: 'Reset password', icon: '🔑', attrs: `data-pw="${p.id}"` },
-              p.access_level === 'Admin'
-                ? { label: 'Make member', icon: '👤', attrs: `data-demote="${p.id}"`, disabled: p.id === S.user.id }
-                : { label: 'Make admin', icon: '⭐', attrs: `data-promote="${p.id}"` },
-              { divider: true },
-              {
-                label: p.active === false ? 'Reactivate account' : 'Deactivate account',
-                icon: p.active === false ? '✓' : '🚫',
-                isAlert: p.active !== false,
-                attrs: `data-tog="${p.id}" data-active="${p.active === false ? '0' : '1'}"`,
-                disabled: p.id === S.user.id
-              }
-            ];
-            return `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-avatar">${esc(initials)}</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(nameOf(p))}</span>
-                      <span class="tag ${p.access_level === 'Admin' ? 'brand' : 'muted-tag'}">${p.access_level}</span>
-                      ${p.active === false ? '<span class="tag alert">Deactivated</span>' : '<span class="tag ok">Active</span>'}
-                      ${myUnits.length ? `<span class="tag muted-tag">🏢 ${esc(myUnits.join(', '))}</span>` : ''}
-                    </div>
-                    <div class="ds-list-sub">
-                      <span>📧 ${esc(p.email || 'No email registered')}</span>
-                      ${p.must_change_password ? '<span>·</span><span class="tag muted-tag">Temp password</span>' : ''}
-                    </div>
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <button type="button" class="btn sm" data-view-user="${p.id}">View</button>
-                  ${window.DS.renderActionMenu(actions)}
-                </div>
-              </div>
-            `;
-          }).join('')}
+        <div class="table-shell">
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Contact</th>
+                  <th>Unit(s) &amp; Role</th>
+                  <th>Access</th>
+                  <th>Status</th>
+                  <th>Joined</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pg.items.map(p => {
+                  const isSelf = p.id === S.user.id;
+                  const myMemberships = um.filter(u => u.user_id === p.id);
+                  const myUnits = myMemberships.map(u => {
+                    const un = unitMap[u.unit_id];
+                    const pos = posMap[u.position_id];
+                    return un ? { unitName: un, posTitle: pos } : null;
+                  }).filter(Boolean);
+
+                  const initials = window.DS.getInitials(nameOf(p));
+                  const jobRole = (p.role && !['Member', 'Admin'].includes(p.role))
+                    ? p.role
+                    : (myUnits.find(x => x.posTitle)?.posTitle || (p.access_level === 'Admin' ? 'Administrator' : 'Team Member'));
+
+                  const actions = [
+                    { label: 'View user details', icon: IC.eye, attrs: `data-view-user="${p.id}"` },
+                    { label: 'Edit user details', icon: IC.edit, attrs: `data-edit-user="${p.id}"` },
+                    { divider: true },
+                    { label: 'Reset password', icon: IC.key, attrs: `data-pw="${p.id}"` },
+                    p.access_level === 'Admin'
+                      ? { label: 'Make member', icon: IC.users, attrs: `data-demote="${p.id}"`, disabled: isSelf }
+                      : { label: 'Make admin', icon: IC.shield, attrs: `data-promote="${p.id}"` },
+                    {
+                      label: p.active === false ? 'Reactivate account' : 'Deactivate account',
+                      icon: p.active === false ? IC.check : IC.ban,
+                      attrs: `data-tog="${p.id}" data-active="${p.active === false ? '0' : '1'}"`,
+                      disabled: isSelf,
+                    },
+                    { divider: true },
+                    {
+                      label: 'Delete user',
+                      icon: IC.trash,
+                      isAlert: true,
+                      attrs: `data-del-user="${p.id}"`,
+                      disabled: isSelf,
+                    },
+                  ];
+
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-user">
+                          <div class="cell-avatar ${p.active === false ? 'inactive' : p.access_level === 'Admin' ? 'admin' : ''}">${esc(initials)}</div>
+                          <div class="cell-stack">
+                            <span class="cell-primary">${esc(nameOf(p))}${isSelf ? ' <span class="tiny muted" style="font-weight:600">(You)</span>' : ''}</span>
+                            <span class="cell-secondary">${esc(jobRole)}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div class="cell-stack">
+                          <span class="cell-primary" style="font-weight:600">${esc(p.email || '—')}</span>
+                          <span class="cell-secondary">${esc(p.phone || 'No phone on file')}</span>
+                        </div>
+                      </td>
+                      <td class="col-nowrap">
+                        ${myUnits.length
+                          ? `<div class="cell-tags">${myUnits.map(mu => `<span class="tag muted-tag">${esc(mu.unitName)}${mu.posTitle ? ` · ${esc(mu.posTitle)}` : ''}</span>`).join('')}</div>`
+                          : '<span class="muted small">Unassigned</span>'}
+                      </td>
+                      <td class="col-nowrap">
+                        <span class="tag ${p.access_level === 'Admin' ? 'brand' : 'muted-tag'}">${esc(p.access_level || 'Member')}</span>
+                      </td>
+                      <td class="col-nowrap">
+                        <div class="cell-tags">
+                          ${p.active === false ? '<span class="tag alert">Deactivated</span>' : '<span class="tag ok">Active</span>'}
+                          ${p.must_change_password ? '<span class="tag muted-tag" title="Temporary password active">Temp PW</span>' : ''}
+                        </div>
+                      </td>
+                      <td class="col-nowrap">
+                        <span class="cell-secondary">${p.created_at ? fmtD(p.created_at.slice(0, 10)) : '—'}</span>
+                      </td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button type="button" class="btn sm ghost" data-view-user="${p.id}">View</button>
+                          <button type="button" class="btn sm" data-edit-user="${p.id}">Edit</button>
+                          ${window.DS.renderActionMenu(actions)}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${pg.renderBar('users')}
         </div>
-        ${pg.renderBar('users')}
       ` : emptyState(
-        (userQuery || userFilter) ? 'No matching users' : 'No users yet',
-        (userQuery || userFilter) ? 'Try clearing the search query or filter chip.' : 'Create the first account with the form above.'
+        (userQuery || userFilter || unitFilter) ? 'No matching users' : 'No users yet',
+        (userQuery || userFilter || unitFilter) ? 'Try clearing the search query or unit/role filter.' : 'Create the first team account using the Add user button.',
+        (userQuery || userFilter || unitFilter)
+          ? '<button type="button" class="btn sm" id="u-clear-filters">Clear filters</button>'
+          : '<button type="button" class="btn accent sm" id="u-empty-create">+ Add user</button>'
       );
 
       $$('[data-view-user]', body).forEach(b => b.addEventListener('click', () => openUserModal(b.dataset.viewUser)));
+      $$('[data-edit-user]', body).forEach(b => b.addEventListener('click', () => openEditUserModal(b.dataset.editUser)));
+      $$('[data-del-user]', body).forEach(b => b.addEventListener('click', () => deleteUser(b.dataset.delUser)));
       $$('[data-pw]', body).forEach(b => b.addEventListener('click', () => resetUserPassword(b.dataset.pw)));
       $$('[data-promote]', body).forEach(b => b.addEventListener('click', () => promoteUser(b.dataset.promote)));
       $$('[data-demote]', body).forEach(b => b.addEventListener('click', () => demoteUser(b.dataset.demote)));
       $$('[data-tog]', body).forEach(b => b.addEventListener('click', () => toggleUserActive(b.dataset.tog, b.dataset.active === '1')));
+      $('#u-clear-filters', body)?.addEventListener('click', () => {
+        userQuery = ''; userFilter = ''; unitFilter = ''; userPage = 1;
+        if ($('#u-q', v)) $('#u-q', v).value = '';
+        if ($('#u-unit-filter', v)) $('#u-unit-filter', v).value = '';
+        $$('[data-uf-chip]', v).forEach(c => c.classList.toggle('active', !c.dataset.ufChip));
+        renderUsersList();
+      });
+      $('#u-empty-create', body)?.addEventListener('click', openCreateUserModal);
+
       window.DS.initActionMenus(body);
       window.DS.bindPagination(body, (newPage) => { userPage = newPage; renderUsersList(); });
     }
 
-    // Bind top form + filter controls once
-    $('#nu-gen-pw')?.addEventListener('click', () => {
-      const inp = $('#nu-pass');
-      if (inp) {
-        inp.value = window.DS.generateTempPassword();
-        inp.type = 'text';
-        const tog = $('#nu-toggle-pw');
-        if (tog) tog.textContent = 'Hide';
-      }
-    });
-    $('#nu-toggle-pw')?.addEventListener('click', () => {
-      const inp = $('#nu-pass');
-      const tog = $('#nu-toggle-pw');
-      if (!inp) return;
-      const show = inp.type === 'password';
-      inp.type = show ? 'text' : 'password';
-      if (tog) tog.textContent = show ? 'Hide' : 'Show';
-    });
+    $('#hdr-add-user-btn')?.addEventListener('click', openCreateUserModal);
+    $('#card-add-user-btn', v)?.addEventListener('click', openCreateUserModal);
 
     $$('[data-uf-chip]', v).forEach(chip => chip.addEventListener('click', () => {
       userFilter = chip.dataset.ufChip || '';
@@ -825,91 +1636,28 @@
       $$('[data-uf-chip]', v).forEach(c => c.classList.toggle('active', c === chip));
       renderUsersList();
     }));
-    $('#u-q')?.addEventListener('input', (e) => {
-      userQuery = e.target.value.toLowerCase().trim();
+    $('#u-unit-filter', v)?.addEventListener('change', (e) => {
+      unitFilter = e.target.value;
       userPage = 1;
       renderUsersList();
     });
-
-    $('#nu-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const err = $('#nu-error');
-      const submitBtn = $('#nu-submit-btn');
-      err.classList.add('hidden'); err.classList.remove('show');
-      const email = $('#nu-email').value.trim();
-      const password = $('#nu-pass').value;
-      const full_name = $('#nu-name').value.trim();
-      const access_level = $('#nu-role').value;
-      if (!full_name || !email || !password) { err.textContent = 'Name, email and temporary password are all required.'; err.classList.remove('hidden'); err.classList.add('show'); return; }
-      if (password.length < 6) { err.textContent = 'Temporary password must be at least 6 characters.'; err.classList.remove('hidden'); err.classList.add('show'); return; }
-
-      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Creating account…'; }
-      const res = await fetch('https://xzrczuoxlujzmztkupbz.supabase.co/functions/v1/create-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.session?.access_token || '') },
-        body: JSON.stringify({
-          email, password, full_name,
-          role: access_level, access_level,
-          unit_id: $('#nu-unit').value || null,
-          position_title: ($('#nu-position').value || '').trim() || null,
-        }),
-      });
-      let body = {};
-      try { body = await res.json(); } catch (errJson) { /* non-JSON */ }
-      if (!res.ok) {
-        err.textContent = body.error || 'Could not create the account.';
-        err.classList.remove('hidden'); err.classList.add('show');
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Create & invite user'; }
-        return;
-      }
-      const newId = body.user?.id;
-      if (newId) {
-        await sb.from('profiles').update({ access_level, must_change_password: true, active: true }).eq('id', newId);
-        await audit('user_created', 'profiles:' + newId, null, email);
-      }
-
-      const inviteMsg = `Welcome to Nodaar Team Hub!\nSign in URL: ${window.location.origin}\nEmail: ${email}\nTemporary password: ${password}\n(You will be prompted to choose a new password on first login.)`;
-      window.DS.modal.open(`
-        <div class="modal-head">
-          <div>
-            <h2 style="margin:0 0 4px">User account ready</h2>
-            <p class="muted small" style="margin:0">Share these temporary credentials with ${esc(full_name)}.</p>
-          </div>
-          <button type="button" class="btn sm ghost" id="inv-done-x" aria-label="Close" style="padding:4px 8px">✕</button>
-        </div>
-        <dl class="kv" style="margin-bottom:16px">
-          <dt>Name</dt><dd>${esc(full_name)}</dd>
-          <dt>Email</dt><dd>${esc(email)}</dd>
-          <dt>Access level</dt><dd><span class="tag brand">${esc(access_level)}</span></dd>
-          <dt>Temp password</dt><dd><code style="font-size:14px;font-weight:800;background:var(--brand-50);color:var(--brand-ink);padding:3px 8px;border-radius:6px;border:1px solid var(--brand-200)">${esc(password)}</code></dd>
-        </dl>
-        <div class="modal-actions">
-          <button type="button" class="btn accent" id="inv-copy-btn">Copy invite credentials</button>
-          <button type="button" class="btn" id="inv-done-btn">Done</button>
-        </div>
-      `);
-      const closeAndReload = () => { window.DS.modal.close(); window.DS.navigate('users'); };
-      $('#inv-done-x')?.addEventListener('click', closeAndReload);
-      $('#inv-done-btn')?.addEventListener('click', closeAndReload);
-      $('#inv-copy-btn')?.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(inviteMsg);
-          toast('✓ Invite credentials copied to clipboard.');
-        } catch {
-          toast('Copy the temporary password above before closing.');
-        }
-      });
+    $('#u-q', v)?.addEventListener('input', (e) => {
+      userQuery = e.target.value.toLowerCase().trim();
+      userPage = 1;
+      renderUsersList();
     });
 
     renderUsersList();
   };
 
   /* ============================================================
-     UNITS & ROLES
+     UNITS & ROLES (3 Core Units: Product Operations, User Acquisition, Internal Operations)
      ============================================================ */
   window.renderUnitsAdmin = async function (v) {
     const [units, people, positions, um] = await Promise.all([
-      loadUnits(), loadPeople(), loadPositions(),
+      loadUnits(),
+      loadPeople(),
+      loadPositions(),
       sb.from('unit_members').select('*').then(r => r.data || []),
     ]);
     const activePeople = people.filter(p => p.active !== false);
@@ -918,32 +1666,23 @@
 
     v.innerHTML = `
       <div class="stat-grid">
-        <div class="stat accent"><div class="num">${units.length}</div><div class="cap">Units</div></div>
-        <div class="stat"><div class="num">${um.length}</div><div class="cap">Unit placements</div></div>
-        <div class="stat"><div class="num">${positions.length}</div><div class="cap">Defined roles</div></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><h3>Create a unit</h3></div>
-        <form id="nu2-form" novalidate>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 16px">
-            <div class="field"><label class="label" for="un-name">Unit name</label><input class="input" id="un-name" required placeholder="Operations"></div>
-            <div class="field"><label class="label" for="un-lead">Unit lead</label><select class="input" id="un-lead"><option value="">No lead yet</option>${activePeople.map(p => `<option value="${p.id}">${esc(nameOf(p))}</option>`).join('')}</select></div>
-          </div>
-          <div class="field"><label class="label" for="un-desc">Description</label><input class="input" id="un-desc" placeholder="What this unit owns"></div>
-          <div class="error-box hidden" id="nu2-error" style="margin-bottom:14px"></div>
-          <button class="btn primary" id="nu2-submit" type="submit">Create unit</button>
-        </form>
+        <div class="stat accent"><div class="num">${units.length}</div><div class="cap">Active units</div></div>
+        <div class="stat ok"><div class="num">${um.length}</div><div class="cap">Member placements</div></div>
+        <div class="stat"><div class="num">${positions.length}</div><div class="cap">Defined role titles</div></div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>Units &amp; rosters</h3>
-            <p class="small muted" style="margin-top:2px">Manage unit leads, invite members, and assign role titles</p>
+            <h3>Organizational units &amp; rosters</h3>
+            <p class="small muted" style="margin-top:2px">Product Operations (Technology), User Acquisition, and Internal Operations</p>
           </div>
-          <span class="tag muted-tag">${units.length} unit${units.length === 1 ? '' : 's'}</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="tag muted-tag">${units.length} unit${units.length === 1 ? '' : 's'}</span>
+            <button type="button" class="btn primary sm" id="open-create-unit-btn">+ New unit</button>
+          </div>
         </div>
+
         ${units.length ? units.map(u => {
           const members = um.filter(m => m.unit_id === u.id);
           const lead = u.lead_id ? pmap[u.lead_id] : null;
@@ -951,74 +1690,120 @@
             <div class="unit-card">
               <div class="unit-card-head">
                 <div class="ds-list-main">
-                  <div class="ds-list-icon">🏢</div>
+                  <div class="cell-icon">${IC.units}</div>
                   <div class="ds-list-content">
                     <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(u.name)}</span>
+                      <span class="ds-list-title" style="font-size:15px">${esc(u.name)}</span>
+                      ${unitRemitBadge(u)}
                       <span class="tag muted-tag">${members.length} member${members.length === 1 ? '' : 's'}</span>
-                      ${lead ? `<span class="tag brand">Lead: ${esc(nameOf(lead))}</span>` : ''}
+                      ${lead ? `<span class="tag">Lead: ${esc(nameOf(lead))}</span>` : '<span class="tag muted-tag">No lead assigned</span>'}
                     </div>
-                    ${u.description ? `<div class="ds-list-sub">${esc(u.description)}</div>` : ''}
+                    ${u.description ? `<div class="ds-list-sub" style="margin-top:4px">${esc(u.description)}</div>` : ''}
                   </div>
                 </div>
-                <div class="unit-head-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+                <div class="unit-head-actions" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                   <button type="button" class="btn accent sm" data-addm="${u.id}">+ Add members</button>
-                  <button type="button" class="btn sm" data-editunit="${u.id}">Edit</button>
+                  <button type="button" class="btn sm" data-editunit="${u.id}">Edit unit</button>
                   <button type="button" class="btn sm ghost alert" data-delunit="${u.id}">Delete</button>
                 </div>
               </div>
-              <div class="unit-card-body">
-                ${members.length ? members.map(m => {
-                  const person = pmap[m.user_id];
-                  const mName = nameOf(person);
-                  const roleTitle = posMap[m.position_id] || 'Member';
-                  return `
-                    <div class="unit-member-row">
-                      <div class="ds-list-main" style="gap:10px">
-                        <div class="picker-mini-avatar">${esc(window.DS.getInitials(mName))}</div>
-                        <div class="ds-list-content">
-                          <div class="ds-list-title-row">
-                            <span class="ds-list-title" style="font-size:13.5px">${esc(mName)}</span>
-                            <span class="tag muted-tag">${esc(roleTitle)}</span>
-                          </div>
-                          ${person?.email ? `<div class="ds-list-sub" style="margin-top:1px">${esc(person.email)}</div>` : ''}
-                        </div>
-                      </div>
-                      <div style="display:flex;gap:6px;flex-shrink:0">
-                        <button type="button" class="btn sm ghost" data-chrole="${m.id}" data-curpos="${m.position_id || ''}" data-who="${esc(mName)}">Role</button>
-                        <button type="button" class="btn sm ghost alert" data-rmm="${m.id}" data-who="${esc(mName)}" aria-label="Remove ${esc(mName)} from unit">Remove</button>
-                      </div>
-                    </div>
-                  `;
-                }).join('') : '<div class="small muted" style="padding:4px 0">No members in this unit yet.</div>'}
+              <div class="unit-card-body" style="padding:0">
+                ${members.length ? `
+                  <div class="table-wrap" style="border:0;border-radius:0">
+                    <table class="ds ds-compact">
+                      <thead>
+                        <tr>
+                          <th>Member</th>
+                          <th>Work Email</th>
+                          <th>Role in Unit</th>
+                          <th>Account Status</th>
+                          <th class="col-actions">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${members.map(m => {
+                          const person = pmap[m.user_id];
+                          const mName = nameOf(person);
+                          const roleTitle = posMap[m.position_id] || 'Member';
+                          return `
+                            <tr>
+                              <td>
+                                <div class="cell-user">
+                                  <div class="cell-avatar ${person?.access_level === 'Admin' ? 'admin' : ''}">${esc(window.DS.getInitials(mName))}</div>
+                                  <div class="cell-stack">
+                                    <span class="cell-primary">${esc(mName)}</span>
+                                    <span class="cell-secondary">${esc(person?.access_level || 'Member')}</span>
+                                  </div>
+                                </div>
+                              </td>
+                              <td class="col-nowrap"><span class="cell-secondary">${esc(person?.email || '—')}</span></td>
+                              <td class="col-nowrap"><span class="tag brand">${esc(roleTitle)}</span></td>
+                              <td class="col-nowrap">${person?.active === false ? '<span class="tag alert">Deactivated</span>' : '<span class="tag ok">Active</span>'}</td>
+                              <td class="col-actions">
+                                <div class="cell-actions">
+                                  <button type="button" class="btn sm ghost" data-chrole="${m.id}" data-curpos="${m.position_id || ''}" data-who="${esc(mName)}">Change role</button>
+                                  <button type="button" class="btn sm ghost alert" data-rmm="${m.id}" data-who="${esc(mName)}" aria-label="Remove ${esc(mName)} from unit">Remove</button>
+                                </div>
+                              </td>
+                            </tr>
+                          `;
+                        }).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                ` : '<div class="small muted" style="padding:16px 18px">No members assigned to this unit yet. Click <b>+ Add members</b> to assign teammates.</div>'}
               </div>
             </div>
           `;
-        }).join('') : emptyState('No units yet', 'Create one above — a member can belong to several units.', '<button class="btn primary sm" data-focus="un-name">Create the first unit</button>')}
+        }).join('') : emptyState('No units yet', 'Create your organizational units to group members, OKRs, and unit channels.')}
       </div>`;
 
-    $('#nu2-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const err = $('#nu2-error');
-      const btn = $('#nu2-submit');
-      err.classList.add('hidden'); err.classList.remove('show');
-      const name = $('#un-name').value.trim();
-      if (!name) { err.textContent = 'Unit name is required.'; err.classList.remove('hidden'); err.classList.add('show'); return; }
-      if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
-      const { error } = await sb.from('units').insert({ name, description: $('#un-desc').value.trim() || null, lead_id: $('#un-lead').value || null });
-      if (error) {
-        err.textContent = error.message; err.classList.remove('hidden'); err.classList.add('show');
-        if (btn) { btn.disabled = false; btn.textContent = 'Create unit'; }
-        return;
-      }
-      await audit('unit_created', 'units:' + name);
-      toast('✓ Unit created.');
-      window.DS.navigate('units');
+    $('#open-create-unit-btn', v)?.addEventListener('click', () => {
+      window.DS.modal.open(`
+        <div class="modal-head">
+          <div>
+            <h2 style="margin:0 0 4px">Create a new unit</h2>
+            <p class="muted small" style="margin:0">Define a team unit, assign an optional lead, and describe its operational scope.</p>
+          </div>
+          <button type="button" class="btn sm ghost" id="nu2-close" aria-label="Close" style="padding:4px 8px">✕</button>
+        </div>
+        <form id="nu2-form" novalidate>
+          <div class="field"><label class="label" for="un-name">Unit name *</label><input class="input" id="un-name" required placeholder="e.g. Product Operations"></div>
+          <div class="field"><label class="label" for="un-lead">Unit lead</label><select class="input" id="un-lead"><option value="">No lead yet</option>${activePeople.map(p => `<option value="${p.id}">${esc(nameOf(p))}</option>`).join('')}</select></div>
+          <div class="field"><label class="label" for="un-desc">Description</label><textarea class="input" id="un-desc" placeholder="What this unit owns and delivers"></textarea></div>
+          <div class="error-box hidden" id="nu2-error" style="margin-bottom:14px"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="nu2-cancel">Cancel</button>
+            <button class="btn primary" id="nu2-submit" type="submit">Create unit</button>
+          </div>
+        </form>
+      `);
+      $('#nu2-close')?.addEventListener('click', window.DS.modal.close);
+      $('#nu2-cancel')?.addEventListener('click', window.DS.modal.close);
+      $('#nu2-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const err = $('#nu2-error');
+        const btn = $('#nu2-submit');
+        err.classList.add('hidden'); err.classList.remove('show');
+        const name = $('#un-name').value.trim();
+        if (!name) { err.textContent = 'Unit name is required.'; err.classList.remove('hidden'); err.classList.add('show'); return; }
+        if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
+        const { error } = await sb.from('units').insert({ name, description: $('#un-desc').value.trim() || null, lead_id: $('#un-lead').value || null });
+        if (error) {
+          err.textContent = error.message; err.classList.remove('hidden'); err.classList.add('show');
+          if (btn) { btn.disabled = false; btn.textContent = 'Create unit'; }
+          return;
+        }
+        await audit('unit_created', 'units:' + name);
+        window.DS.modal.close();
+        toast('✓ Unit created.');
+        window.DS.navigate('units');
+      });
     });
 
     $$('[data-addm]', v).forEach(b => b.addEventListener('click', () => {
       const unitObj = units.find(u => u.id === b.dataset.addm);
-      addMemberModal(b.dataset.addm, unitObj?.name || 'Unit', activePeople, positions, um);
+      addMemberModal(b.dataset.addm, unitOptionLabel(unitObj), activePeople, positions, um);
     }));
     $$('[data-editunit]', v).forEach(b => b.addEventListener('click', () => {
       const unitObj = units.find(u => u.id === b.dataset.editunit);
@@ -1041,19 +1826,19 @@
       window.DS.navigate('units');
     }));
     $$('[data-delunit]', v).forEach(b => b.addEventListener('click', async () => {
+      const unitObj = units.find(u => u.id === b.dataset.delunit);
       const ok = await window.DS.confirmModal({
         title: 'Delete unit',
-        message: 'Delete this unit? Its member assignments and linked OKRs will be removed as well.',
+        message: `Delete "${unitObj?.name || 'this unit'}"? Its member assignments and linked unit channels will be removed.`,
         confirmLabel: 'Delete unit',
         isAlert: true,
       });
       if (!ok) return;
       await sb.from('units').delete().eq('id', b.dataset.delunit);
-      await audit('unit_deleted', 'units:' + b.dataset.delunit);
+      await audit('unit_deleted', 'units:' + b.dataset.delunit, unitObj?.name || null, null);
       toast('Unit deleted.', true);
       window.DS.navigate('units');
     }));
-    $('[data-focus]')?.addEventListener('click', () => $('#un-name')?.focus());
   };
 
   function editUnitModal(unit, people) {
@@ -1067,7 +1852,7 @@
       </div>
       <form id="eu-form" novalidate>
         <div class="field"><label class="label" for="eu-name">Unit name</label><input class="input" id="eu-name" required value="${esc(unit.name)}"></div>
-        <div class="field"><label class="label" for="eu-desc">Description</label><input class="input" id="eu-desc" value="${esc(unit.description || '')}" placeholder="What this unit owns"></div>
+        <div class="field"><label class="label" for="eu-desc">Description</label><textarea class="input" id="eu-desc" placeholder="What this unit owns">${esc(unit.description || '')}</textarea></div>
         <div class="field"><label class="label" for="eu-lead">Unit lead</label>
           <select class="input" id="eu-lead"><option value="">No lead</option>${people.map(p => `<option value="${p.id}" ${unit.lead_id === p.id ? 'selected' : ''}>${esc(nameOf(p))}</option>`).join('')}</select></div>
         <div class="modal-actions">
@@ -1090,6 +1875,9 @@
         lead_id: $('#eu-lead').value || null,
       }).eq('id', unit.id);
       if (error) { toast(error.message, true); if (btn) { btn.disabled = false; btn.textContent = 'Save changes'; } return; }
+      try {
+        await sb.from('channels').update({ display_name: name }).eq('unit_id', unit.id);
+      } catch {}
       await audit('unit_updated', 'units:' + unit.id, unit.name, name);
       window.DS.modal.close();
       toast('✓ Unit updated.');
@@ -1109,7 +1897,7 @@
       <form id="cr-form" novalidate>
         <div class="field"><label class="label" for="cr-pos">Existing role title</label>
           <select class="input" id="cr-pos"><option value="">Member</option>${positions.map(p => `<option value="${p.id}" ${currentPosId === p.id ? 'selected' : ''}>${esc(p.title)}</option>`).join('')}</select></div>
-        <div class="field"><label class="label" for="cr-newpos">Or create a new role title</label><input class="input" id="cr-newpos" placeholder="e.g. Tech Lead"></div>
+        <div class="field"><label class="label" for="cr-newpos">Or create a new role title</label><input class="input" id="cr-newpos" placeholder="e.g. Tech Lead, Growth Specialist"></div>
         <div class="modal-actions">
           <button class="btn" type="button" id="cr-cancel">Cancel</button>
           <button class="btn primary" type="submit">Save role</button>
@@ -1122,11 +1910,7 @@
       e.preventDefault();
       let posId = $('#cr-pos').value || null;
       const np = ($('#cr-newpos').value || '').trim();
-      if (np) {
-        const { data: p } = await sb.from('positions').select('id').eq('title', np).maybeSingle();
-        if (p) posId = p.id;
-        else { const { data: created } = await sb.from('positions').insert({ title: np }).select().single(); posId = created?.id; }
-      }
+      if (np) posId = await ensurePositionId(np);
       const { error } = await sb.from('unit_members').update({ position_id: posId }).eq('id', membershipId);
       if (error) return toast(error.message, true);
       await audit('unit_member_role_changed', 'unit_members:' + membershipId);
@@ -1154,7 +1938,7 @@
         </div>
         <div class="field"><label class="label" for="am-pos">Role in unit</label>
           <select class="input" id="am-pos"><option value="">Member</option>${positions.map(p => `<option value="${p.id}">${esc(p.title)}</option>`).join('')}</select></div>
-        <div class="field"><label class="label" for="am-newpos">Or add a new role title</label><input class="input" id="am-newpos" placeholder="e.g. Analyst"></div>
+        <div class="field"><label class="label" for="am-newpos">Or add a new role title</label><input class="input" id="am-newpos" placeholder="e.g. Engineer, Acquisition Specialist"></div>
         <div class="modal-actions">
           <button class="btn" type="button" id="am-cancel">Cancel</button>
           <button class="btn accent" type="submit" id="am-submit" ${avail.length ? '' : 'disabled'}>Add selected to unit</button>
@@ -1171,11 +1955,7 @@
       if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
       let posId = $('#am-pos').value || null;
       const np = ($('#am-newpos').value || '').trim();
-      if (np) {
-        const { data: p } = await sb.from('positions').select('id').eq('title', np).maybeSingle();
-        if (p) posId = p.id;
-        else { const { data: created } = await sb.from('positions').insert({ title: np }).select().single(); posId = created?.id; }
-      }
+      if (np) posId = await ensurePositionId(np);
       const rows = userIds.map(uid => ({ user_id: uid, unit_id: unitId, position_id: posId }));
       const { error } = await sb.from('unit_members').insert(rows);
       if (error) {
@@ -1201,12 +1981,18 @@
       sb.from('key_results').select('*'),
     ]);
     const pmap = Object.fromEntries(people.map(p => [p.id, p]));
+    const unitMap = Object.fromEntries(units.map(u => [u.id, u.name]));
     const date = todayLagos();
     const { data: assignees } = await sb.from('task_assignees').select('*');
 
     v.innerHTML = `
       <div class="card">
-        <div class="card-head"><h3>Create a task</h3></div>
+        <div class="card-head">
+          <div>
+            <h3>Create a task</h3>
+            <p class="small muted" style="margin-top:2px">Assign deliverables to a team member, unit, and optional OKR</p>
+          </div>
+        </div>
         <form id="nt-form" novalidate>
           <div class="field"><label class="label" for="nt-title">Title</label><input class="input" id="nt-title" required placeholder="Draft the reseller pricing sheet"></div>
           <div class="field"><label class="label" for="nt-desc">Description</label><textarea class="input" id="nt-desc" placeholder="What done looks like"></textarea></div>
@@ -1215,7 +2001,7 @@
             <div class="field"><label class="label" for="nt-pri">Priority</label><select class="input" id="nt-pri"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></div>
             <div class="field"><label class="label" for="nt-due">Due date</label><input class="input" id="nt-due" type="date"></div>
             <div class="field"><label class="label" for="nt-assignee">Assign to member</label><select class="input" id="nt-assignee"><option value="">Nobody yet</option>${people.map(p => `<option value="${p.id}">${esc(nameOf(p))}</option>`).join('')}</select></div>
-            <div class="field"><label class="label" for="nt-unit">Assign to unit</label><select class="input" id="nt-unit"><option value="">No unit</option>${units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="nt-unit">Assign to unit</label><select class="input" id="nt-unit"><option value="">No unit</option>${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</select></div>
             <div class="field"><label class="label" for="nt-okr">Link to OKR</label><select class="input" id="nt-okr"><option value="">No OKR</option>${(okrs || []).map(o => `<option value="${o.id}">${esc(o.title || o.objective || 'OKR')}</option>`).join('')}</select></div>
           </div>
           <div class="field"><label class="label" for="nt-ev">Evidence link (URL)</label><input class="input" id="nt-ev" type="url" placeholder="https://drive.google.com/…"></div>
@@ -1238,12 +2024,17 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Create an OKR</h3></div>
+        <div class="card-head">
+          <div>
+            <h3>Create an OKR</h3>
+            <p class="small muted" style="margin-top:2px">Define company-wide or unit-level objectives and measurable key results</p>
+          </div>
+        </div>
         <form id="no-form" novalidate>
           <div class="field"><label class="label" for="ok-title">Objective</label><input class="input" id="ok-title" required placeholder="e.g. Increase product adoption"></div>
           <div class="field"><label class="label" for="ok-desc">Description</label><textarea class="input" id="ok-desc"></textarea></div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 16px">
-            <div class="field"><label class="label" for="ok-unit">Unit</label><select class="input" id="ok-unit"><option value="">Company-wide</option>${units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="ok-unit">Unit</label><select class="input" id="ok-unit"><option value="">Company-wide</option>${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</select></div>
             <div class="field"><label class="label" for="ok-status">Status</label><select class="input" id="ok-status"><option>On Track</option><option>At Risk</option><option>Off Track</option><option>Done</option></select></div>
             <div class="field"><label class="label" for="ok-prog">Progress %</label><input class="input" id="ok-prog" type="number" min="0" max="100" value="0"></div>
           </div>
@@ -1254,20 +2045,62 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>OKRs</h3></div>
-        ${(okrs || []).length ? (okrs || []).map(o => {
-          const mine = (krs || []).filter(k => k.okr_id === o.id);
-          return `<div style="border-bottom:1px solid var(--line-soft);padding:var(--sp3) 0">
-            <div class="card-head" style="margin-bottom:8px">
-              <div><h3>${esc(o.title || o.objective || 'OKR')}</h3><div class="small muted">${esc(o.description || '')}</div></div>
-              ${statusTag(o.status)}
-            </div>
-            <div class="progress" style="max-width:360px;margin-bottom:8px"><div style="width:${o.progress || 0}%"></div></div>
-            <div class="small muted">${o.progress || 0}% · ${units.find(u => u.id === o.unit_id)?.name || 'Company-wide'}</div>
-            ${mine.length ? `<div style="margin-top:10px">${mine.map(k => `<div class="row" style="padding:6px 0"><div class="row-main"><div class="t" style="font-size:13px">${esc(k.title)}</div><div class="s">${esc(k.target || '')} → ${esc(k.current || '')}</div></div><span class="tag muted-tag">${k.progress || 0}%</span></div>`).join('')}</div>` : ''}
-            <button class="btn sm" style="margin-top:10px" data-addkr="${o.id}">Add key result</button>
-          </div>`;
-        }).join('') : emptyState('No OKRs yet', 'Create an objective above, then attach key results to it.')}
+        <div class="card-head">
+          <div>
+            <h3>OKRs</h3>
+            <p class="small muted" style="margin-top:2px">${(okrs || []).length} objective${(okrs || []).length === 1 ? '' : 's'} tracked</p>
+          </div>
+        </div>
+        ${(okrs || []).length ? `
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Objective</th>
+                  <th>Scope</th>
+                  <th>Key Results</th>
+                  <th>Progress</th>
+                  <th>Status</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(okrs || []).map(o => {
+                  const mine = (krs || []).filter(k => k.okr_id === o.id);
+                  const prog = Math.max(0, Math.min(100, Number(o.progress || 0)));
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-stack">
+                          <span class="cell-primary-wrap">${esc(o.title || o.objective || 'OKR')}</span>
+                          ${o.description ? `<span class="cell-snippet">${esc(o.description)}</span>` : ''}
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><span class="tag muted-tag">${esc(unitMap[o.unit_id] || 'Company-wide')}</span></td>
+                      <td>
+                        ${mine.length
+                          ? `<div class="cell-stack">${mine.map(k => `<span class="small">${esc(k.title)} <span class="muted">(${k.progress || 0}%)</span></span>`).join('')}</div>`
+                          : '<span class="muted small">No key results</span>'}
+                      </td>
+                      <td class="col-nowrap" style="min-width:150px">
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <div class="progress" style="flex:1;min-width:80px"><div style="width:${prog}%"></div></div>
+                          <span class="small" style="font-weight:800;font-variant-numeric:tabular-nums">${prog}%</span>
+                        </div>
+                      </td>
+                      <td class="col-nowrap">${statusTag(o.status)}</td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button class="btn sm" type="button" data-addkr="${o.id}">+ Key result</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : emptyState('No OKRs yet', 'Create an objective above, then attach key results to it.')}
       </div>`;
 
     $('#nt-form').addEventListener('submit', async (e) => {
@@ -1347,7 +2180,7 @@
       ].filter(Boolean))];
       if (recipientIds.length && item) {
         const isDone = newSt === 'Done';
-        const title = isDone ? `✅ Task completed: ${item.title}` : `Task updated (${newSt}): ${item.title}`;
+        const title = isDone ? `Task completed: ${item.title}` : `Task updated (${newSt}): ${item.title}`;
         const body = isDone
           ? 'This deliverable has been marked Done.'
           : `Task status changed to ${newSt}.`;
@@ -1364,27 +2197,31 @@
       const t = (tasks || []).find(x => x.id === taskId);
       if (!t) return;
       const as = (assignees || []).filter(a => a.task_id === t.id).map(a => nameOf(pmap[a.user_id]));
+      if (!as.length && t.assignee_id && pmap[t.assignee_id]) as.push(nameOf(pmap[t.assignee_id]));
       const overdue = t.due_date && t.due_date < date && t.status !== 'Done';
       window.DS.showDetailsModal({
         title: t.title,
         subtitle: `Task · Due ${t.due_date ? fmtD(t.due_date) : 'No deadline'}`,
-        badgeHtml: `<span class="tag ${t.status === 'Done' ? 'ok' : (t.status || '').toLowerCase().includes('review') ? 'brand' : 'muted-tag'}">${t.status === 'Done' ? '✓ Completed' : esc(t.status || 'To do')}</span>`,
+        iconHtml: IC.tasks,
+        badgeHtml: `<span class="tag ${t.status === 'Done' ? 'ok' : (t.status || '').toLowerCase().includes('review') ? 'brand' : 'muted-tag'}">${t.status === 'Done' ? 'Completed' : esc(t.status || 'To do')}</span>`,
+        wide: true,
         rows: [
           { label: 'Task title', value: t.title },
           { label: 'Description', value: t.description || 'No additional description provided' },
           { label: 'Assignee(s)', value: as.length ? as.join(', ') : 'Unassigned' },
+          { label: 'Assigned unit', value: unitMap[t.unit_id] || 'None' },
           { label: 'Current status', value: t.status || 'To do' },
           { label: 'Priority', value: t.priority || 'Normal' },
-          { label: 'Due date', isHtml: true, value: overdue ? `<span class="tag alert">Overdue ${fmtD(t.due_date)}</span>` : (t.due_date ? fmtD(t.due_date) : '—') },
+          { label: 'Due date', isHtml: true, value: overdue ? `<span class="tag alert">Overdue (${fmtD(t.due_date)})</span>` : (t.due_date ? fmtD(t.due_date) : '—') },
           { label: 'Extension requested', isHtml: true, value: t.extension_requested ? `<span class="tag alert">Yes (${esc(t.extension_note || 'Requested by assignee')})</span>` : 'No' },
-          { label: 'Evidence URL', isHtml: true, value: t.evidence_url ? `<a href="${esc(t.evidence_url)}" target="_blank" rel="noopener" class="btn sm ghost" style="padding:2px 8px;font-size:12px">Open evidence link ↗</a>` : '<span class="muted">No evidence submitted</span>' },
-          { label: 'Task ID', value: t.id }
+          { label: 'Evidence URL', isHtml: true, value: t.evidence_url ? `<a href="${esc(t.evidence_url)}" target="_blank" rel="noopener">Open evidence link ↗</a>` : '<span class="muted">No evidence submitted</span>' },
+          { label: 'Task ID', value: t.id },
         ],
         actions: [
           t.evidence_url ? { label: 'Open evidence ↗', href: t.evidence_url } : null,
-          t.status !== 'Done' ? { label: 'Mark Done ✓', className: 'primary', onClick: () => updateAdminTaskStatus(t.id, 'Done') } : null,
-          { label: 'Delete task', className: 'alert', onClick: () => deleteTaskById(t.id) }
-        ]
+          t.status !== 'Done' ? { label: 'Mark Done', className: 'primary', onClick: () => updateAdminTaskStatus(t.id, 'Done') } : null,
+          { label: 'Delete task', className: 'alert', onClick: () => deleteTaskById(t.id) },
+        ],
       });
     };
 
@@ -1394,53 +2231,74 @@
       const filtered = (tasks || []).filter(t => !taskFilter || normTaskStatus(t.status) === taskFilter);
       const pg = window.DS.paginate(filtered, taskPage, 25);
       container.innerHTML = filtered.length ? `
-        <div class="ds-list">
-          ${pg.items.map(t => {
-            const as = (assignees || []).filter(a => a.task_id === t.id).map(a => nameOf(pmap[a.user_id]));
-            const isDone = t.status === 'Done';
-            const overdue = t.due_date && t.due_date < date && !isDone;
-            const normSt = normTaskStatus(t.status);
-            const actions = [
-              { label: 'View task details', icon: '📋', attrs: `data-view-task="${t.id}"` },
-              !isDone ? { label: 'Mark Done ✓', icon: '✅', attrs: `data-done-task="${t.id}"` } : null,
-              { divider: true },
-              t.evidence_url ? { label: 'Open evidence link', icon: '↗', attrs: `onclick="window.open('${esc(t.evidence_url)}', '_blank')"` } : null,
-              { divider: true },
-              { label: 'Delete task', icon: '🗑️', isAlert: true, attrs: `data-del-task="${t.id}"` },
-            ];
-            return `
-              <div class="ds-list-card ${isDone ? 'task-done' : ''}">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">${isDone ? '✅' : '🎯'}</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(t.title)}</span>
-                      <span class="tag ${isDone ? 'ok' : (t.status || '').toLowerCase().includes('review') ? 'brand' : 'muted-tag'}">${isDone ? '✓ Completed' : esc(t.status || 'To do')}</span>
-                      ${t.priority ? `<span class="tag muted-tag">${esc(t.priority)}</span>` : ''}
-                      ${overdue ? '<span class="tag alert">Overdue</span>' : ''}
-                      ${t.extension_requested ? '<span class="tag brand">Extension</span>' : ''}
-                    </div>
-                    <div class="ds-list-sub">
-                      <span>👤 <b>${as.length ? esc(as.join(', ')) : 'Unassigned'}</b></span>
-                      <span>·</span>
-                      <span>Due: ${t.due_date ? fmtD(t.due_date) : 'No due date'}</span>
-                      ${t.evidence_url ? `<span>·</span><a href="${esc(t.evidence_url)}" target="_blank" rel="noopener">Evidence link ↗</a>` : ''}
-                    </div>
-                    ${t.description ? `<div class="ds-list-snippet">${esc(t.description)}</div>` : ''}
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <select class="input" style="min-height:32px;padding:2px 8px;font-size:12px;width:auto" data-setst="${t.id}" aria-label="Change task status">
-                    ${TASK_STATUS.map(s => `<option ${normSt === s ? 'selected' : ''}>${s}</option>`).join('')}
-                  </select>
-                  <button type="button" class="btn sm" data-view-task="${t.id}">View</button>
-                  ${window.DS.renderActionMenu(actions)}
-                </div>
-              </div>
-            `;
-          }).join('')}
+        <div class="table-shell">
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Task</th>
+                  <th>Assignee(s)</th>
+                  <th>Unit</th>
+                  <th>Priority</th>
+                  <th>Due Date</th>
+                  <th>Status</th>
+                  <th>Evidence</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pg.items.map(t => {
+                  const as = (assignees || []).filter(a => a.task_id === t.id).map(a => nameOf(pmap[a.user_id]));
+                  if (!as.length && t.assignee_id && pmap[t.assignee_id]) as.push(nameOf(pmap[t.assignee_id]));
+                  const isDone = t.status === 'Done';
+                  const overdue = t.due_date && t.due_date < date && !isDone;
+                  const normSt = normTaskStatus(t.status);
+                  const actions = [
+                    { label: 'View task details', icon: IC.eye, attrs: `data-view-task="${t.id}"` },
+                    !isDone ? { label: 'Mark Done', icon: IC.check, attrs: `data-done-task="${t.id}"` } : null,
+                    t.evidence_url ? { label: 'Open evidence link', icon: IC.external, attrs: `onclick="window.open('${esc(t.evidence_url)}', '_blank')"` } : null,
+                    { divider: true },
+                    { label: 'Delete task', icon: IC.trash, isAlert: true, attrs: `data-del-task="${t.id}"` },
+                  ];
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-stack">
+                          <span class="cell-primary-wrap">${esc(t.title)}</span>
+                          ${t.description ? `<span class="cell-snippet" title="${esc(t.description)}">${esc(t.description)}</span>` : ''}
+                        </div>
+                      </td>
+                      <td class="col-nowrap">${as.length ? `<b>${esc(as.join(', '))}</b>` : '<span class="muted">Unassigned</span>'}</td>
+                      <td class="col-nowrap">${unitMap[t.unit_id] ? `<span class="tag muted-tag">${esc(unitMap[t.unit_id])}</span>` : '<span class="muted">—</span>'}</td>
+                      <td class="col-nowrap"><span class="tag ${t.priority === 'Critical' || t.priority === 'High' ? 'alert' : 'muted-tag'}">${esc(t.priority || 'Medium')}</span></td>
+                      <td class="col-nowrap">
+                        ${overdue
+                          ? `<span class="tag alert">Overdue · ${fmtD(t.due_date)}</span>`
+                          : (t.due_date ? fmtD(t.due_date) : '<span class="muted">No deadline</span>')}
+                        ${t.extension_requested ? ' <span class="tag brand">Ext</span>' : ''}
+                      </td>
+                      <td class="col-nowrap">
+                        <select class="input" style="min-height:32px;padding:2px 8px;font-size:12px;width:auto" data-setst="${t.id}" aria-label="Change task status">
+                          ${TASK_STATUS.map(s => `<option ${normSt === s ? 'selected' : ''}>${s}</option>`).join('')}
+                        </select>
+                      </td>
+                      <td class="col-nowrap">
+                        ${t.evidence_url ? `<a href="${esc(t.evidence_url)}" target="_blank" rel="noopener" class="small">Open ↗</a>` : '<span class="muted small">—</span>'}
+                      </td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button type="button" class="btn sm ghost" data-view-task="${t.id}">View</button>
+                          ${window.DS.renderActionMenu(actions)}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${pg.renderBar('tasks')}
         </div>
-        ${pg.renderBar('tasks')}
       ` : emptyState(taskFilter ? 'No matching tasks' : 'No tasks yet', taskFilter ? 'Try clearing the status filter above.' : 'Create one above and assign it to a member or a unit.');
 
       $$('[data-setst]', container).forEach(sel => sel.addEventListener('change', () => updateAdminTaskStatus(sel.dataset.setst, sel.value)));
@@ -1461,13 +2319,20 @@
 
     $$('[data-addkr]', v).forEach(b => b.addEventListener('click', () => {
       window.DS.modal.open(`
-        <h2 style="margin-bottom:16px">Add a key result</h2>
+        <div class="modal-head">
+          <h2 style="margin:0">Add a key result</h2>
+          <button type="button" class="btn sm ghost" id="kr-close-x" aria-label="Close" style="padding:4px 8px">✕</button>
+        </div>
         <form id="kr-form" novalidate>
           <div class="field"><label class="label" for="kr-title">Key result</label><input class="input" id="kr-title" required placeholder="30 active resellers"></div>
           <div class="field"><label class="label" for="kr-target">Target</label><input class="input" id="kr-target" placeholder="30 resellers"></div>
           <div class="field"><label class="label" for="kr-cur">Current</label><input class="input" id="kr-cur" placeholder="12 resellers"></div>
-          <div style="display:flex;gap:10px"><button class="btn primary" style="flex:1" type="submit">Add key result</button><button class="btn" type="button" id="kr-cancel">Cancel</button></div>
+          <div class="modal-actions">
+            <button class="btn" type="button" id="kr-cancel">Cancel</button>
+            <button class="btn primary" type="submit">Add key result</button>
+          </div>
         </form>`);
+      $('#kr-close-x')?.addEventListener('click', window.DS.modal.close);
       $('#kr-cancel').addEventListener('click', window.DS.modal.close);
       $('#kr-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1502,14 +2367,19 @@
       const pg = window.DS.paginate(list, meetPage, 25);
       v.innerHTML = `
         <div class="card">
-          <div class="card-head"><h3>Create a meeting</h3></div>
+          <div class="card-head">
+            <div>
+              <h3>Create a meeting</h3>
+              <p class="small muted" style="margin-top:2px">Schedule a company-wide or unit sync and invite attendees</p>
+            </div>
+          </div>
           <form id="nm-form" novalidate>
             <div class="field"><label class="label" for="mt-title">Title</label><input class="input" id="mt-title" required placeholder="Weekly unit sync"></div>
-            <div class="field"><label class="label" for="mt-desc">Description</label><textarea class="input" id="mt-desc" placeholder="Agenda"></textarea></div>
+            <div class="field"><label class="label" for="mt-desc">Description / agenda</label><textarea class="input" id="mt-desc" placeholder="Agenda"></textarea></div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 16px">
               <div class="field"><label class="label" for="mt-start">Starts</label><input class="input" id="mt-start" type="datetime-local" required></div>
               <div class="field"><label class="label" for="mt-end">Ends</label><input class="input" id="mt-end" type="datetime-local"></div>
-              <div class="field"><label class="label" for="mt-unit">Invite unit</label><select class="input" id="mt-unit"><option value="">Everyone</option>${units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></div>
+              <div class="field"><label class="label" for="mt-unit">Invite unit</label><select class="input" id="mt-unit"><option value="">Everyone</option>${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</select></div>
             </div>
             <div class="field"><label class="label" for="mt-link">Meeting link (URL)</label><input class="input" id="mt-link" type="url" placeholder="https://meet.google.com/…"></div>
             <div class="field">
@@ -1530,71 +2400,73 @@
               <h3>Meetings</h3>
               <p class="small muted" style="margin-top:2px">${list.length} meeting${list.length === 1 ? '' : 's'} recorded</p>
             </div>
+            <span class="tag muted-tag">Page ${pg.curPage} of ${pg.totalPages}</span>
           </div>
           ${pg.items.length ? `
-            <div class="desktop-only" id="mt-desktop-list">
-              ${pg.items.map(raw => {
-                const m = window.DS.meeting(raw);
-                const reports = att.filter(a => a.meeting_id === m.id);
-                const yes = reports.filter(a => a.attended).length;
-                const actions = [
-                  { label: 'View details', icon: '📋', attrs: `data-view-meeting="${m.id}"` },
-                  { label: 'Mark attendance', icon: '👥', attrs: `data-att="${m.id}"` },
-                  { label: 'Notes link', icon: '📄', attrs: `data-notes="${m.id}"` },
-                  m.link ? { label: 'Join meeting', icon: '↗', attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
-                ];
-                return `<div style="border-bottom:1px solid var(--line-soft);padding:var(--sp3) 0">
-                  <div class="card-head" style="margin-bottom:8px">
-                    <div>
-                      <h3 style="word-break:normal;overflow-wrap:break-word">${esc(m.title)}</h3>
-                      <div class="small muted" style="word-break:normal;overflow-wrap:break-word">${fmtDT(m.starts_at)}${m.ends_at ? ' – ' + fmtDT(m.ends_at) : ''} · ${esc(m.units?.name || 'Everyone')}</div>
-                    </div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                      <button type="button" class="btn sm ghost" data-view-meeting="${m.id}" style="padding:2px 8px;font-size:12px">View</button>
-                      <button class="btn sm" data-att="${m.id}">Mark attendance</button>
-                      <button class="btn sm ghost" data-notes="${m.id}">Notes</button>
-                      ${window.DS.renderActionMenu(actions)}
-                    </div>
-                  </div>
-                  <div class="small muted">${reports.length ? `${yes} of ${reports.length} attended` : 'No meeting reports yet'}${m.notes_link ? ` · <a href="${esc(m.notes_link)}" target="_blank" rel="noopener">Notes ↗</a>` : ''}</div>
-                </div>`;
-              }).join('')}
+            <div class="table-shell">
+              <div class="table-wrap">
+                <table class="ds ds-wide">
+                  <thead>
+                    <tr>
+                      <th>Meeting</th>
+                      <th>Schedule</th>
+                      <th>Target Unit</th>
+                      <th>Attendance</th>
+                      <th>Links</th>
+                      <th class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${pg.items.map(raw => {
+                      const m = window.DS.meeting(raw);
+                      const reports = att.filter(a => a.meeting_id === m.id);
+                      const yes = reports.filter(a => a.attended).length;
+                      const actions = [
+                        { label: 'View details', icon: IC.eye, attrs: `data-view-meeting="${m.id}"` },
+                        { label: 'Mark attendance', icon: IC.users, attrs: `data-att="${m.id}"` },
+                        { label: 'Notes link', icon: IC.report, attrs: `data-notes="${m.id}"` },
+                        m.link ? { label: 'Join meeting', icon: IC.external, attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
+                      ];
+                      return `
+                        <tr>
+                          <td>
+                            <div class="cell-stack">
+                              <span class="cell-primary-wrap">${esc(m.title)}</span>
+                              ${(m.description || m.agenda) ? `<span class="cell-snippet" title="${esc(m.description || m.agenda)}">${esc(m.description || m.agenda)}</span>` : ''}
+                            </div>
+                          </td>
+                          <td class="col-nowrap">
+                            <div class="cell-stack">
+                              <span class="cell-primary" style="font-weight:600">${fmtDT(m.starts_at)}</span>
+                              ${m.ends_at ? `<span class="cell-secondary">Ends ${fmtDT(m.ends_at)}</span>` : ''}
+                            </div>
+                          </td>
+                          <td class="col-nowrap"><span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span></td>
+                          <td class="col-nowrap">
+                            ${reports.length ? `<span class="tag ok">${yes} / ${reports.length} attended</span>` : '<span class="muted small">No reports yet</span>'}
+                          </td>
+                          <td class="col-nowrap">
+                            <div class="cell-tags">
+                              ${m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" class="small">Join ↗</a>` : ''}
+                              ${m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" class="small">Notes ↗</a>` : ''}
+                              ${(!m.link && !m.notes_link) ? '<span class="muted small">—</span>' : ''}
+                            </div>
+                          </td>
+                          <td class="col-actions">
+                            <div class="cell-actions">
+                              <button type="button" class="btn sm ghost" data-view-meeting="${m.id}">View</button>
+                              <button type="button" class="btn sm" data-att="${m.id}">Attendance</button>
+                              ${window.DS.renderActionMenu(actions)}
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+              ${pg.renderBar('meetings')}
             </div>
-
-            <div class="records-list mobile-only" id="mt-mobile-cards">
-              ${pg.items.map(raw => {
-                const m = window.DS.meeting(raw);
-                const reports = att.filter(a => a.meeting_id === m.id);
-                const yes = reports.filter(a => a.attended).length;
-                const actions = [
-                  { label: 'View details', icon: '📋', attrs: `data-view-meeting="${m.id}"` },
-                  { label: 'Mark attendance', icon: '👥', attrs: `data-att="${m.id}"` },
-                  { label: 'Notes link', icon: '📄', attrs: `data-notes="${m.id}"` },
-                  m.link ? { label: 'Join meeting', icon: '↗', attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
-                ];
-                return `
-                  <div class="record-card">
-                    <div class="record-card-top">
-                      <div class="record-header-info">
-                        <div class="record-title">👥 ${esc(m.title)}</div>
-                        <div class="record-sub">${fmtDT(m.starts_at)} · <span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span></div>
-                      </div>
-                      ${window.DS.renderActionMenu(actions)}
-                    </div>
-                    ${m.description || m.agenda ? `<div class="record-snippet">${esc((m.description || m.agenda).slice(0, 100))}</div>` : ''}
-                    <div class="record-footer">
-                      <span class="tiny muted">${reports.length ? `${yes} attended` : 'No reports'}</span>
-                      <div style="display:flex;gap:6px">
-                        <button type="button" class="btn sm" data-view-meeting="${m.id}">View</button>
-                        <button class="btn sm primary" data-att="${m.id}">Attendance</button>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            ${pg.renderBar('meetings')}
           ` : emptyState('No meetings yet', 'Create one above and invite a unit or individual members.')}
         </div>`;
 
@@ -1684,7 +2556,9 @@
         window.DS.showDetailsModal({
           title: m.title,
           subtitle: `Meeting · ${fmtDT(m.starts_at)}`,
+          iconHtml: IC.meeting,
           badgeHtml: `<span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span>`,
+          wide: true,
           rows: [
             { label: 'Title', value: m.title },
             { label: 'Starts', value: fmtDT(m.starts_at) },
@@ -1693,12 +2567,13 @@
             { label: 'Meeting link', isHtml: true, value: m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.link)} ↗</a>` : '<span class="muted">No link set</span>' },
             { label: 'Description / agenda', value: m.description || m.agenda || 'No agenda provided' },
             { label: 'Attendance', value: `${yes} attended (${reports.length} reported)` },
-            { label: 'Drive notes link', isHtml: true, value: m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.notes_link)} ↗</a>` : '<span class="muted">None</span>' }
+            { label: 'Drive notes link', isHtml: true, value: m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.notes_link)} ↗</a>` : '<span class="muted">None</span>' },
           ],
           actions: [
+            { label: 'Notes link', onClick: () => $('[data-notes="' + m.id + '"]', v)?.click() },
             { label: 'Mark attendance', onClick: () => attendanceModal(m.id, m.title, activePeople, att) },
-            m.link ? { label: 'Join meeting ↗', className: 'primary', href: m.link } : null
-          ]
+            m.link ? { label: 'Join meeting ↗', className: 'primary', href: m.link } : null,
+          ],
         });
       }));
     }
@@ -1777,7 +2652,7 @@
               <p class="small muted" style="margin-top:2px">${filtered.length} weekly idea${filtered.length === 1 ? '' : 's'} &amp; problem${filtered.length === 1 ? '' : 's'}</p>
             </div>
             <select class="input" id="if-filter" style="min-height:36px;width:auto" aria-label="Filter submissions">
-              <option value="" ${ideasFilter === '' ? 'selected' : ''}>All</option>
+              <option value="" ${ideasFilter === '' ? 'selected' : ''}>All submissions</option>
               <option value="idea" ${ideasFilter === 'idea' ? 'selected' : ''}>Ideas</option>
               <option value="problem" ${ideasFilter === 'problem' ? 'selected' : ''}>Problems</option>
               <option value="pending" ${ideasFilter === 'pending' ? 'selected' : ''}>Awaiting decision</option>
@@ -1785,65 +2660,58 @@
           </div>
 
           ${pg.items.length ? `
-            <div id="if-list" class="desktop-only">
-              ${pg.items.map(f => {
-                const actions = [
-                  { label: 'View details', icon: '📋', attrs: `data-view-fb="${f.id}"` },
-                  { label: 'Make decision', icon: '⚖️', attrs: `data-dec="${f.id}"` },
-                ];
-                return `
-                  <div class="row" style="align-items:flex-start">
-                    <div class="row-main">
-                      <div class="t">${f.type === 'idea' ? '💡 Idea' : '⚠️ Problem'}${f.title ? ' · ' + esc(f.title) : ''}</div>
-                      <div class="s">${esc(nameOf(pmap[f.user_id]))} · ${esc(f.periods?.label || 'No period')} · ${esc(f.section || 'No section')}${f.severity ? ' · ' + esc(f.severity) : ''}</div>
-                      <div class="s">${esc(f.content || '')}</div>
-                      ${f.admin_note ? `<div class="s"><b>Admin note:</b> ${esc(f.admin_note)}</div>` : ''}
-                    </div>
-                    <div style="display:flex;gap:8px;align-items:center">
-                      <button type="button" class="btn sm ghost" data-view-fb="${f.id}" style="padding:2px 8px;font-size:12px">View</button>
-                      ${statusTag(f.status)}
-                      <button class="btn sm" data-dec="${f.id}">Decide</button>
-                      ${window.DS.renderActionMenu(actions)}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
+            <div class="table-shell">
+              <div class="table-wrap">
+                <table class="ds ds-wide">
+                  <thead>
+                    <tr>
+                      <th>Type &amp; Title</th>
+                      <th>Member</th>
+                      <th>Section</th>
+                      <th>Period</th>
+                      <th>Severity</th>
+                      <th>Status</th>
+                      <th class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${pg.items.map(f => {
+                      const who = pmap[f.user_id];
+                      const actions = [
+                        { label: 'View details', icon: IC.eye, attrs: `data-view-fb="${f.id}"` },
+                        { label: 'Make decision', icon: IC.edit, attrs: `data-dec="${f.id}"` },
+                      ];
+                      return `
+                        <tr>
+                          <td>
+                            <div class="cell-stack">
+                              <div class="cell-tags">
+                                <span class="tag ${f.type === 'idea' ? 'brand' : 'alert'}">${f.type === 'idea' ? 'Idea' : 'Problem'}</span>
+                                <span class="cell-primary">${esc(f.title || 'Untitled')}</span>
+                              </div>
+                              ${f.content ? `<span class="cell-snippet" title="${esc(f.content)}">${esc(f.content)}</span>` : ''}
+                            </div>
+                          </td>
+                          <td class="col-nowrap"><b>${esc(nameOf(who))}</b></td>
+                          <td class="col-nowrap"><span class="tag muted-tag">${esc(f.section || 'General')}</span></td>
+                          <td class="col-nowrap">${esc(f.periods?.label || '—')}</td>
+                          <td class="col-nowrap">${f.severity ? `<span class="tag ${f.severity === 'Critical' || f.severity === 'High' ? 'alert' : 'muted-tag'}">${esc(f.severity)}</span>` : '<span class="muted">—</span>'}</td>
+                          <td class="col-nowrap">${statusTag(f.status)}</td>
+                          <td class="col-actions">
+                            <div class="cell-actions">
+                              <button type="button" class="btn sm ghost" data-view-fb="${f.id}">View</button>
+                              <button type="button" class="btn sm primary" data-dec="${f.id}">Decide</button>
+                              ${window.DS.renderActionMenu(actions)}
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+              ${pg.renderBar('ideas')}
             </div>
-
-            <div class="records-list mobile-only" id="if-cards">
-              ${pg.items.map(f => {
-                const actions = [
-                  { label: 'View details', icon: '📋', attrs: `data-view-fb="${f.id}"` },
-                  { label: 'Make decision', icon: '⚖️', attrs: `data-dec="${f.id}"` },
-                ];
-                return `
-                  <div class="record-card">
-                    <div class="record-card-top">
-                      <div class="record-header-info">
-                        <div class="record-title">${f.type === 'idea' ? '💡' : '⚠️'} ${esc(f.title || f.type)}</div>
-                        <div class="record-sub">${esc(nameOf(pmap[f.user_id]))} · ${esc(f.periods?.label || '')}</div>
-                      </div>
-                      ${window.DS.renderActionMenu(actions)}
-                    </div>
-                    <div class="record-tags">
-                      ${statusTag(f.status)}
-                      <span class="tag muted-tag">${esc(f.section || 'General')}</span>
-                      ${f.severity ? `<span class="tag ${f.severity === 'Critical' || f.severity === 'High' ? 'alert' : 'muted-tag'}">${esc(f.severity)}</span>` : ''}
-                    </div>
-                    ${f.content ? `<div class="record-snippet">${esc(f.content.slice(0, 100))}${f.content.length > 100 ? '…' : ''}</div>` : ''}
-                    <div class="record-footer">
-                      <span class="tiny muted">${fmtDT(f.created_at)}</span>
-                      <div style="display:flex;gap:6px">
-                        <button type="button" class="btn sm" data-view-fb="${f.id}">View</button>
-                        <button class="btn sm primary" data-dec="${f.id}">Decide</button>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            ${pg.renderBar('ideas')}
           ` : emptyState(ideasFilter ? 'No matching submissions' : 'Nothing submitted yet', ideasFilter ? 'Try switching the filter above.' : 'Members submit one idea and one problem each week. They land here.')}
         </div>`;
 
@@ -1901,23 +2769,25 @@
         const f = list.find(x => x.id === b.dataset.viewFb);
         if (!f) return;
         window.DS.showDetailsModal({
-          title: `${f.type === 'idea' ? '💡 Idea' : '⚠️ Problem'}: ${f.title || 'Untitled'}`,
+          title: `${f.type === 'idea' ? 'Idea' : 'Problem'}: ${f.title || 'Untitled'}`,
           subtitle: `Submitted by ${nameOf(pmap[f.user_id])} · ${f.periods?.label || 'Current period'}`,
+          iconHtml: IC.bulb,
           badgeHtml: statusTag(f.status),
+          wide: true,
           rows: [
             { label: 'Type', value: f.type === 'idea' ? 'Weekly Idea' : 'Weekly Problem' },
             { label: 'Title', value: f.title || 'Untitled' },
             { label: 'Submitted by', value: nameOf(pmap[f.user_id]) },
-            { label: 'Section / Department', value: f.section || 'General' },
+            { label: 'Section / Unit', value: f.section || 'General' },
             { label: 'Severity', value: f.severity || 'Normal' },
             { label: 'Full description', value: f.content || 'No details provided' },
-            { label: 'Current status', value: f.status },
+            { label: 'Current status', isHtml: true, value: statusTag(f.status) },
             { label: 'Admin review note', value: f.admin_note || 'No notes yet' },
-            { label: 'Submitted on', value: fmtDT(f.created_at) }
+            { label: 'Submitted on', value: fmtDT(f.created_at) },
           ],
           actions: [
-            { label: 'Make decision', className: 'primary', onClick: () => openDecisionModal(f.id) }
-          ]
+            { label: 'Make decision', className: 'primary', onClick: () => openDecisionModal(f.id) },
+          ],
         });
       }));
 
@@ -1946,11 +2816,18 @@
 
     v.innerHTML = `
       <div class="card">
-        <div class="card-head"><h3>Category weights</h3><span class="tag muted-tag">Must total 100</span></div>
-        <div id="wt-list">
+        <div class="card-head">
+          <div>
+            <h3>Category weights</h3>
+            <p class="small muted" style="margin-top:2px">Weighted performance evaluation criteria</p>
+          </div>
+          <span class="tag muted-tag">Must total 100</span>
+        </div>
+        <div class="row-list" id="wt-list" style="margin-bottom:14px">
           ${(criteria || []).map(c => `
-            <div class="row"><div class="row-main"><div class="t">${esc(c.label)}</div><div class="s">Scored 0–${c.max_points} by the admin</div></div>
-              <input class="input" style="width:96px;min-height:38px" type="number" min="0" max="100" data-crit="${c.key}" value="${c.weight}" aria-label="${esc(c.label)} weight">
+            <div class="row">
+              <div class="row-main"><div class="t">${esc(c.label)}</div><div class="s">Scored 0–${c.max_points} by the admin</div></div>
+              <input class="input" style="width:96px;min-height:38px;text-align:right;font-variant-numeric:tabular-nums" type="number" min="0" max="100" data-crit="${c.key}" value="${c.weight}" aria-label="${esc(c.label)} weight">
             </div>`).join('')}
         </div>
         <div class="error-box hidden" id="wt-error" style="margin:14px 0"></div>
@@ -1963,49 +2840,59 @@
             <h3>Periods</h3>
             <p class="small muted" style="margin-top:2px">Weekly and monthly reporting cycles</p>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn sm" id="new-period">New period</button>
-          </div>
+          <button class="btn primary sm" id="new-period">+ New period</button>
         </div>
         ${(periods || []).length ? `
-          <div class="ds-list">
-            ${(periods || []).map(p => `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">🗓️</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(p.label)}</span>
-                      <span class="tag muted-tag">${p.type === 'weekly' ? 'Weekly' : 'Monthly'}</span>
-                      ${p.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}
-                    </div>
-                    <div class="ds-list-sub">
-                      <span>${fmtD(p.start_date)} → ${fmtD(p.end_date)}</span>
-                    </div>
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  ${p.locked
-                    ? `<button class="btn sm" data-unlock="${p.id}" data-label="${esc(p.label)}">Reopen</button>`
-                    : `<button class="btn sm ghost" data-lock="${p.id}" data-label="${esc(p.label)}">Lock</button>`}
-                </div>
-              </div>
-            `).join('')}
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Period Label</th>
+                  <th>Cycle Type</th>
+                  <th>Date Range</th>
+                  <th>State</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(periods || []).map(p => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${esc(p.label)}</span></td>
+                    <td class="col-nowrap"><span class="tag muted-tag">${p.type === 'weekly' ? 'Weekly' : 'Monthly'}</span></td>
+                    <td class="col-nowrap">${fmtD(p.start_date)} → ${fmtD(p.end_date)}</td>
+                    <td class="col-nowrap">${p.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
+                    <td class="col-actions">
+                      <div class="cell-actions">
+                        ${p.locked
+                          ? `<button class="btn sm" data-unlock="${p.id}" data-label="${esc(p.label)}">Reopen</button>`
+                          : `<button class="btn sm ghost" data-lock="${p.id}" data-label="${esc(p.label)}">Lock</button>`}
+                      </div>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No periods yet', 'Create a weekly period so reports and scores have somewhere to land.')}
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Enter a weekly score</h3>
-          ${activePeriod ? `<span class="tag ${activePeriod.locked ? 'muted-tag' : ''}">${esc(activePeriod.label)}${activePeriod.locked ? ' · locked' : ''}</span>` : ''}
+        <div class="card-head">
+          <div>
+            <h3>Enter a weekly score</h3>
+            <p class="small muted" style="margin-top:2px">Evaluate member criteria for an active weekly period</p>
+          </div>
+          ${activePeriod ? `<span class="tag ${activePeriod.locked ? 'muted-tag' : 'ok'}">${esc(activePeriod.label)}${activePeriod.locked ? ' · locked' : ''}</span>` : ''}
         </div>
         ${activePeriod ? `
         ${activePeriod.locked ? `<div class="error-box" style="margin-bottom:16px">This period is locked. Reopen it before editing scores.</div>` : ''}
         <form id="ws-form" novalidate>
-          <div class="field"><label class="label" for="ws-period">Period</label>
-            <select class="input" id="ws-period" ${activePeriod.locked ? 'disabled' : ''}>${weeklyPeriods.map(p => `<option value="${p.id}" ${p.id === activePeriod.id ? 'selected' : ''}>${esc(p.label)}${p.locked ? ' (locked)' : ''}</option>`).join('')}</select></div>
-          <div class="field"><label class="label" for="ws-user">Member</label>
-            <select class="input" id="ws-user" ${activePeriod.locked ? 'disabled' : ''}>${people.filter(p => p.active !== false).map(p => `<option value="${p.id}">${esc(nameOf(p))}</option>`).join('')}</select></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px">
+            <div class="field"><label class="label" for="ws-period">Period</label>
+              <select class="input" id="ws-period" ${activePeriod.locked ? 'disabled' : ''}>${weeklyPeriods.map(p => `<option value="${p.id}" ${p.id === activePeriod.id ? 'selected' : ''}>${esc(p.label)}${p.locked ? ' (locked)' : ''}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="ws-user">Member</label>
+              <select class="input" id="ws-user" ${activePeriod.locked ? 'disabled' : ''}>${people.filter(p => p.active !== false).map(p => `<option value="${p.id}">${esc(nameOf(p))}</option>`).join('')}</select></div>
+          </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0 16px">
             ${(criteria || []).map(c => `<div class="field"><label class="label" for="ws-${c.key}">${esc(c.label)} (0–${c.max_points})</label>
               <input class="input" id="ws-${c.key}" type="number" min="0" max="${c.max_points}" step="1" inputmode="numeric" placeholder="—" ${activePeriod.locked ? 'disabled' : ''}></div>`).join('')}
@@ -2026,35 +2913,50 @@
           <span class="tag muted-tag">${(weekly || []).length} recorded</span>
         </div>
         ${(weekly || []).length ? `
-          <div class="ds-list">
-            ${weekly.map(s => {
-              const person = pmap[s.user_id];
-              const initials = window.DS.getInitials(nameOf(person));
-              const val = s.manual_override ?? s.weighted_total;
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-avatar">${esc(initials)}</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${esc(nameOf(person))}</span>
-                        <span class="tag ok"><b>${val}/100</b></span>
-                        ${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}
-                      </div>
-                      <div class="ds-list-sub">
-                        <span>Period: <b>${esc(s.periods?.label || '—')}</b></span>
-                        <span>·</span>
-                        <span>Scored ${fmtDT(s.scored_at)}</span>
-                      </div>
-                      ${s.note ? `<div class="ds-list-snippet">Note: ${esc(s.note)}</div>` : ''}
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button type="button" class="btn sm" data-view-wscore="${s.id}">View</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="table-wrap">
+            <table class="ds">
+              <thead>
+                <tr>
+                  <th>Member</th>
+                  <th>Period</th>
+                  <th>Score</th>
+                  <th>Period State</th>
+                  <th>Evaluation Note</th>
+                  <th>Scored At</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${weekly.map(s => {
+                  const person = pmap[s.user_id];
+                  const initials = window.DS.getInitials(nameOf(person));
+                  const val = s.manual_override ?? s.weighted_total;
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-user">
+                          <div class="cell-avatar">${esc(initials)}</div>
+                          <div class="cell-stack">
+                            <span class="cell-primary">${esc(nameOf(person))}</span>
+                            <span class="cell-secondary">${esc(person?.email || '—')}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><b>${esc(s.periods?.label || '—')}</b></td>
+                      <td class="col-nowrap"><span class="tag ok"><b>${val}/100</b></span></td>
+                      <td class="col-nowrap">${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
+                      <td><div class="cell-snippet">${esc(s.note || '—')}</div></td>
+                      <td class="col-nowrap"><span class="cell-secondary">${fmtDT(s.scored_at)}</span></td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button type="button" class="btn sm" data-view-wscore="${s.id}">View</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No weekly scores yet', 'Scores appear here once you enter them above.')}
       </div>
@@ -2068,34 +2970,43 @@
           <span class="tag muted-tag">${(monthly || []).length} recorded</span>
         </div>
         ${(monthly || []).length ? `
-          <div class="ds-list">
-            ${monthly.map(m => {
-              const person = pmap[m.user_id];
-              const initials = window.DS.getInitials(nameOf(person));
-              const val = m.final_score ?? m.weekly_avg;
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-avatar">${esc(initials)}</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${esc(nameOf(person))}</span>
-                        <span class="tag ok"><b>${val != null ? Math.round(val) + '/100' : '—'}</b></span>
-                        ${m.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}
-                      </div>
-                      <div class="ds-list-sub">
-                        <span>Period: <b>${esc(m.periods?.label || '—')}</b></span>
-                        <span>·</span>
-                        <span>Weekly avg: ${m.weekly_avg != null ? Math.round(m.weekly_avg) + '%' : '—'}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button type="button" class="btn sm" data-view-mscore="${m.id}">View</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="table-wrap">
+            <table class="ds">
+              <thead>
+                <tr>
+                  <th>Member</th>
+                  <th>Month Period</th>
+                  <th>Weekly Average</th>
+                  <th>Final Score</th>
+                  <th>State</th>
+                  <th>Scored At</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${monthly.map(m => {
+                  const person = pmap[m.user_id];
+                  const initials = window.DS.getInitials(nameOf(person));
+                  const val = m.final_score ?? m.weekly_avg;
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-user">
+                          <div class="cell-avatar">${esc(initials)}</div>
+                          <span class="cell-primary">${esc(nameOf(person))}</span>
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><b>${esc(m.periods?.label || '—')}</b></td>
+                      <td class="col-nowrap">${m.weekly_avg != null ? Math.round(m.weekly_avg) + '%' : '—'}</td>
+                      <td class="col-nowrap"><span class="tag ok"><b>${val != null ? Math.round(val) + '/100' : '—'}</b></span></td>
+                      <td class="col-nowrap">${m.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
+                      <td class="col-nowrap"><span class="cell-secondary">${fmtDT(m.scored_at)}</span></td>
+                      <td class="col-actions"><button type="button" class="btn sm" data-view-mscore="${m.id}">View</button></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No monthly scores yet', 'Monthly rollups appear when a month period is scored.')}
       </div>
@@ -2109,39 +3020,45 @@
           <span class="tag muted-tag">Last ${(auditRows || []).length} changes</span>
         </div>
         ${(auditRows || []).length ? `
-          <div class="ds-list">
-            ${auditRows.map(a => {
-              const actNice = (a.action || 'action').replace(/_/g, ' ');
-              const actTitle = actNice.charAt(0).toUpperCase() + actNice.slice(1);
-              const hasDiff = a.old_value || a.new_value;
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-icon">🛡️</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${esc(actTitle)}</span>
-                        <span class="tag muted-tag">${esc(a.action)}</span>
-                      </div>
-                      <div class="ds-list-sub">
-                        <span>👤 <b>${esc(nameOf(a.profiles))}</b></span>
-                        <span>·</span>
-                        <span>🕒 ${fmtDT(a.created_at)}</span>
-                        ${a.target ? `<span>·</span><span>Target: <code>${esc(a.target)}</code></span>` : ''}
-                      </div>
-                      ${hasDiff ? `
-                        <div class="ds-list-snippet">
-                          <b>Change:</b> ${a.old_value ? esc(a.old_value) : '<span class="muted">None</span>'} → ${a.new_value ? esc(a.new_value) : '<span class="muted">None</span>'}
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Actor</th>
+                  <th>Target</th>
+                  <th>Change</th>
+                  <th>Timestamp</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${auditRows.map(a => {
+                  const actNice = (a.action || 'action').replace(/_/g, ' ');
+                  const actTitle = actNice.charAt(0).toUpperCase() + actNice.slice(1);
+                  const hasDiff = a.old_value || a.new_value;
+                  return `
+                    <tr>
+                      <td class="col-nowrap">
+                        <div class="cell-stack">
+                          <span class="cell-primary">${esc(actTitle)}</span>
+                          <span class="cell-secondary">${esc(a.action)}</span>
                         </div>
-                      ` : ''}
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button type="button" class="btn sm" data-view-audit="${a.id}">View</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+                      </td>
+                      <td class="col-nowrap"><b>${esc(nameOf(a.profiles))}</b></td>
+                      <td class="col-nowrap">${a.target ? `<code class="mono-id">${esc(a.target)}</code>` : '<span class="muted">—</span>'}</td>
+                      <td>
+                        ${hasDiff
+                          ? `<div class="cell-snippet">${esc(a.old_value || 'None')} → ${esc(a.new_value || 'None')}</div>`
+                          : '<span class="muted small">—</span>'}
+                      </td>
+                      <td class="col-nowrap"><span class="cell-secondary">${fmtDT(a.created_at)}</span></td>
+                      <td class="col-actions"><button type="button" class="btn sm ghost" data-view-audit="${a.id}">View</button></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No changes recorded yet', 'Score edits, locks and user changes are logged here.')}
       </div>`;
@@ -2160,8 +3077,11 @@
     $('#new-period').addEventListener('click', () => {
       window.DS.modal.open(`
         <div class="modal-head">
-          <h2>New period</h2>
-          <p class="small muted" style="margin-top:4px">Create a weekly or monthly scoring period.</p>
+          <div>
+            <h2 style="margin:0 0 4px">New period</h2>
+            <p class="small muted" style="margin:0">Create a weekly or monthly scoring period.</p>
+          </div>
+          <button type="button" class="btn sm ghost" id="np-close" aria-label="Close" style="padding:4px 8px">✕</button>
         </div>
         <form id="np-form" novalidate>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0 16px">
@@ -2172,8 +3092,9 @@
             <div class="field"><label class="label" for="np-start">Start date</label><input class="input" id="np-start" type="date" required></div>
             <div class="field"><label class="label" for="np-end">End date</label><input class="input" id="np-end" type="date" required></div>
           </div>
-          <div class="modal-actions"><button class="btn primary" type="submit">Create period</button><button class="btn" type="button" id="np-cancel">Cancel</button></div>
+          <div class="modal-actions"><button class="btn" type="button" id="np-cancel">Cancel</button><button class="btn primary" type="submit">Create period</button></div>
         </form>`);
+      $('#np-close')?.addEventListener('click', window.DS.modal.close);
       $('#np-cancel').addEventListener('click', window.DS.modal.close);
       $('#np-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -2219,7 +3140,7 @@
       const userId = $('#ws-user').value;
       const crit = {};
       for (const c of (criteria || [])) {
-        const raw = ($( `#ws-${c.key}` )?.value || '').trim();
+        const raw = ($(`#ws-${c.key}`)?.value || '').trim();
         if (raw === '') continue;
         const n = Number(raw);
         if (!Number.isFinite(n) || n < 0 || n > c.max_points) {
@@ -2243,13 +3164,14 @@
     });
 
     $$('[data-view-audit]', v).forEach(b => b.addEventListener('click', () => {
-      const a = (auditRows || []).find(x => x.id === b.dataset.viewAudit);
+      const a = (auditRows || []).find(x => x.id === String(b.dataset.viewAudit) || String(x.id) === String(b.dataset.viewAudit));
       if (!a) return;
       const actNice = (a.action || 'action').replace(/_/g, ' ');
       const actTitle = actNice.charAt(0).toUpperCase() + actNice.slice(1);
       window.DS.showDetailsModal({
         title: `Audit log · ${actTitle}`,
         subtitle: `Recorded on ${fmtDT(a.created_at)}`,
+        iconHtml: IC.shield,
         badgeHtml: `<span class="tag muted-tag">${esc(a.action)}</span>`,
         rows: [
           { label: 'Action performed', value: a.action },
@@ -2259,8 +3181,8 @@
           { label: 'Target entity', value: a.target || 'None specified' },
           { label: 'Previous value', value: a.old_value || 'None' },
           { label: 'New value', value: a.new_value || 'None' },
-          { label: 'Audit record ID', value: a.id },
-        ]
+          { label: 'Audit record ID', value: String(a.id) },
+        ],
       });
     }));
 
@@ -2272,23 +3194,24 @@
       const rows = [
         { label: 'Member name', value: nameOf(person) },
         { label: 'Period label', value: s.periods?.label || '—' },
-        { label: 'Weighted total score', value: `${val}/100` },
+        { label: 'Weighted total', isHtml: true, value: `<span class="tag ok"><b>${val}/100</b></span>` },
         { label: 'Period state', value: s.periods?.locked ? 'Locked' : 'Open' },
         { label: 'Scored at', value: fmtDT(s.scored_at) },
-        { label: 'Admin evaluation note', value: s.note || 'No note added' },
+        { label: 'Evaluation note', value: s.note || 'No note added' },
       ];
       if (s.criterion_scores && Object.keys(s.criterion_scores).length) {
         rows.push({
           label: 'Criteria breakdown',
           isHtml: true,
-          value: Object.entries(s.criterion_scores).map(([k, pts]) => `<div><b>${esc(k)}:</b> ${pts} pts</div>`).join('')
+          value: `<div style="display:flex;flex-direction:column;gap:4px">${Object.entries(s.criterion_scores).map(([k, pts]) => `<div><b>${esc(k)}:</b> ${pts} pts</div>`).join('')}</div>`,
         });
       }
       window.DS.showDetailsModal({
         title: `Weekly score · ${nameOf(person)}`,
         subtitle: `Period ${s.periods?.label || ''}`,
+        avatarInitials: window.DS.getInitials(nameOf(person)),
         badgeHtml: `<span class="tag ok"><b>${val}/100</b></span>`,
-        rows
+        rows,
       });
     }));
 
@@ -2300,6 +3223,7 @@
       window.DS.showDetailsModal({
         title: `Monthly score · ${nameOf(person)}`,
         subtitle: `Period ${m.periods?.label || ''}`,
+        avatarInitials: window.DS.getInitials(nameOf(person)),
         badgeHtml: `<span class="tag ok"><b>${val != null ? Math.round(val) + '/100' : '—'}</b></span>`,
         rows: [
           { label: 'Member name', value: nameOf(person) },
@@ -2308,7 +3232,7 @@
           { label: 'Final monthly score', value: m.final_score != null ? `${m.final_score}/100` : '—' },
           { label: 'Period state', value: m.periods?.locked ? 'Locked' : 'Open' },
           { label: 'Scored at', value: fmtDT(m.scored_at) },
-        ]
+        ],
       });
     }));
   };
@@ -2335,42 +3259,63 @@
           <span class="tag muted-tag">${(leaves || []).length} total</span>
         </div>
         ${(leaves || []).length ? `
-          <div class="ds-list">
-            ${(leaves || []).map(l => {
-              const person = pmap[l.user_id];
-              const initials = window.DS.getInitials(nameOf(person));
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-avatar">${esc(initials)}</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${esc(nameOf(person))}</span>
-                        ${statusTag(l.status)}
-                      </div>
-                      <div class="ds-list-sub">
-                        <span>🌴 <b>${fmtD(l.start_date)} → ${fmtD(l.end_date)}</b></span>
-                        <span>·</span>
-                        <span>Submitted ${fmtDT(l.created_at)}</span>
-                      </div>
-                      ${l.reason ? `<div class="ds-list-snippet">Reason: ${esc(l.reason)}</div>` : ''}
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button type="button" class="btn sm" data-view-leave="${l.id}">View</button>
-                    ${l.status === 'Pending' ? `
-                      <button class="btn sm primary" data-lv="1" data-id="${l.id}" data-who="${l.user_id}">Approve</button>
-                      <button class="btn sm alert" data-lv="0" data-id="${l.id}" data-who="${l.user_id}">Decline</button>` : ''}
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Member</th>
+                  <th>Date Range</th>
+                  <th>Reason</th>
+                  <th>Status</th>
+                  <th>Submitted</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(leaves || []).map(l => {
+                  const person = pmap[l.user_id];
+                  const initials = window.DS.getInitials(nameOf(person));
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-user">
+                          <div class="cell-avatar">${esc(initials)}</div>
+                          <div class="cell-stack">
+                            <span class="cell-primary">${esc(nameOf(person))}</span>
+                            <span class="cell-secondary">${esc(person?.email || '—')}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><b>${fmtD(l.start_date)} → ${fmtD(l.end_date)}</b></td>
+                      <td><div class="cell-snippet" title="${esc(l.reason || '')}">${esc(l.reason || '—')}</div></td>
+                      <td class="col-nowrap">${statusTag(l.status)}</td>
+                      <td class="col-nowrap"><span class="cell-secondary">${fmtDT(l.created_at)}</span></td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button type="button" class="btn sm ghost" data-view-leave="${l.id}">View</button>
+                          ${l.status === 'Pending' ? `
+                            <button class="btn sm primary" data-lv="1" data-id="${l.id}" data-who="${l.user_id}">Approve</button>
+                            <button class="btn sm alert" data-lv="0" data-id="${l.id}" data-who="${l.user_id}">Decline</button>
+                          ` : ''}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No leave requests', 'Requests from members appear here for approval.')}
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Calendar</h3><button class="btn sm primary" id="add-event">Add holiday or day off</button></div>
+        <div class="card-head">
+          <div>
+            <h3>Calendar</h3>
+            <p class="small muted" style="margin-top:2px">Holidays, days off, and organization milestones</p>
+          </div>
+          <button class="btn sm primary" id="add-event">+ Add holiday or day off</button>
+        </div>
         <form id="ev-form" novalidate style="margin-bottom:18px;display:none">
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 16px">
             <div class="field"><label class="label" for="ev-title">Title</label><input class="input" id="ev-title" required placeholder="Public holiday"></div>
@@ -2381,27 +3326,29 @@
           <div style="display:flex;gap:10px"><button class="btn primary" type="submit">Add to calendar</button><button class="btn" type="button" id="ev-cancel">Cancel</button></div>
         </form>
         ${(events || []).length ? `
-          <div class="ds-list">
-            ${(events || []).map(e => `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">📅</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(e.title)}</span>
-                      <span class="tag muted-tag">${esc(e.event_type)}</span>
-                    </div>
-                    <div class="ds-list-sub">
-                      <span>${fmtD(e.start_at)} → ${fmtD(e.end_at)}</span>
-                    </div>
-                    ${e.description ? `<div class="ds-list-snippet">${esc(e.description)}</div>` : ''}
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <button type="button" class="btn sm" data-view-event="${e.id}">View</button>
-                </div>
-              </div>
-            `).join('')}
+          <div class="table-wrap">
+            <table class="ds">
+              <thead>
+                <tr>
+                  <th>Event Title</th>
+                  <th>Type</th>
+                  <th>Date Range</th>
+                  <th>Description</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(events || []).map(e => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${esc(e.title)}</span></td>
+                    <td class="col-nowrap"><span class="tag muted-tag">${esc(e.event_type)}</span></td>
+                    <td class="col-nowrap">${fmtD(e.start_at.slice(0, 10))} → ${fmtD(e.end_at.slice(0, 10))}</td>
+                    <td><div class="cell-snippet">${esc(e.description || '—')}</div></td>
+                    <td class="col-actions"><button type="button" class="btn sm ghost" data-view-event="${e.id}">View</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         ` : emptyState('No calendar events', 'Add holidays and days off so the team knows when reports are not expected.')}
       </div>
@@ -2424,7 +3371,7 @@
       await audit('leave_' + (ok ? 'approved' : 'declined'), 'leave_requests:' + leaveId);
       await notifyUser(userId, 'leave', `Leave ${ok ? 'approved' : 'declined'}`, null, 'leave');
       toast(ok ? 'Leave approved.' : 'Leave declined.', !ok);
-      window.DS.navigate('leave');
+      window.DS.navigate('calendar');
     };
 
     $$('[data-view-leave]', v).forEach(b => b.addEventListener('click', () => {
@@ -2434,6 +3381,7 @@
       window.DS.showDetailsModal({
         title: `Leave request · ${nameOf(person)}`,
         subtitle: `${fmtD(l.start_date)} → ${fmtD(l.end_date)}`,
+        avatarInitials: window.DS.getInitials(nameOf(person)),
         badgeHtml: statusTag(l.status),
         rows: [
           { label: 'Member name', value: nameOf(person) },
@@ -2441,13 +3389,13 @@
           { label: 'Start date', value: fmtD(l.start_date) },
           { label: 'End date', value: fmtD(l.end_date) },
           { label: 'Reason / note', value: l.reason || 'No reason provided' },
-          { label: 'Status', value: l.status },
+          { label: 'Status', isHtml: true, value: statusTag(l.status) },
           { label: 'Submitted on', value: fmtDT(l.created_at) },
         ],
         actions: l.status === 'Pending' ? [
           { label: 'Approve', className: 'primary', onClick: () => decideLeave(l.id, l.user_id, true) },
-          { label: 'Decline', className: 'alert', onClick: () => decideLeave(l.id, l.user_id, false) }
-        ] : []
+          { label: 'Decline', className: 'alert', onClick: () => decideLeave(l.id, l.user_id, false) },
+        ] : [],
       });
     }));
 
@@ -2456,15 +3404,16 @@
       if (!e) return;
       window.DS.showDetailsModal({
         title: e.title,
-        subtitle: `${fmtD(e.start_at)} → ${fmtD(e.end_at)}`,
+        subtitle: `${fmtD(e.start_at.slice(0, 10))} → ${fmtD(e.end_at.slice(0, 10))}`,
+        iconHtml: IC.calendar,
         badgeHtml: `<span class="tag muted-tag">${esc(e.event_type || 'Event')}</span>`,
         rows: [
           { label: 'Event title', value: e.title },
           { label: 'Event type', value: e.event_type || 'Holiday' },
-          { label: 'Starts', value: fmtD(e.start_at) },
-          { label: 'Ends', value: fmtD(e.end_at) },
+          { label: 'Starts', value: fmtD(e.start_at.slice(0, 10)) },
+          { label: 'Ends', value: fmtD(e.end_at.slice(0, 10)) },
           { label: 'Description', value: e.description || 'No additional description' },
-        ]
+        ],
       });
     }));
 
@@ -2484,7 +3433,7 @@
       if (error) return toast(error.message, true);
       await audit('calendar_event_created', 'calendar_events:' + $('#ev-title').value);
       toast('Added to the calendar.');
-      window.DS.navigate('leave');
+      window.DS.navigate('calendar');
     });
 
     $('#dl-form').addEventListener('submit', async (e) => {
@@ -2494,7 +3443,7 @@
       else await sb.from('org_settings').insert({ daily_report_deadline: t });
       await audit('deadline_changed', 'org_settings', settings?.daily_report_deadline || null, t);
       toast('Deadline saved.');
-      window.DS.navigate('leave');
+      window.DS.navigate('calendar');
     });
   };
 
@@ -2513,7 +3462,7 @@
 
     const grantText = (id) => {
       const g = (grants || []).filter(x => x.item_id === id);
-      if (!g.length) return '<span class="muted">No access granted</span>';
+      if (!g.length) return '<span class="muted small">No access granted</span>';
       return g.map(x => {
         if (x.scope === 'everyone') return '<span class="tag ok">Everyone</span>';
         if (x.scope.startsWith('member:')) {
@@ -2532,17 +3481,19 @@
       <div class="card">
         <div class="card-head"><h3>Add a library entry</h3></div>
         <form id="li-form" novalidate>
-          <div class="field"><label class="label" for="li-name">Name</label><input class="input" id="li-name" required placeholder="Pricing playbook 2026"></div>
-          <div class="field"><label class="label" for="li-url">URL</label><input class="input" id="li-url" type="url" required placeholder="https://docs.google.com/…"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px">
+            <div class="field"><label class="label" for="li-name">Name</label><input class="input" id="li-name" required placeholder="Pricing playbook 2026"></div>
+            <div class="field"><label class="label" for="li-url">URL</label><input class="input" id="li-url" type="url" required placeholder="https://docs.google.com/…"></div>
+            <div class="field"><label class="label" for="li-cat">Category</label>
+              <select class="input" id="li-cat"><option value="">No category</option>${SECTIONS.map(s => `<option>${esc(s)}</option>`).join('')}<option>Playbook</option><option>Template</option></select></div>
+            <div class="field"><label class="label" for="li-scope">Grant access to</label>
+              <select class="input" id="li-scope">
+                <option value="everyone">Everyone</option>
+                <optgroup label="Units">${units.map(u => `<option value="unit:${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</optgroup>
+                <optgroup label="Members">${people.map(p => `<option value="member:${p.id}">${esc(nameOf(p))}</option>`).join('')}</optgroup>
+              </select></div>
+          </div>
           <div class="field"><label class="label" for="li-desc">Short description</label><input class="input" id="li-desc" placeholder="One line on what it covers"></div>
-          <div class="field"><label class="label" for="li-cat">Category</label>
-            <select class="input" id="li-cat"><option value="">No category</option>${SECTIONS.map(s => `<option>${s}</option>`).join('')}<option>Playbook</option><option>Template</option></select></div>
-          <div class="field"><label class="label" for="li-scope">Grant access to</label>
-            <select class="input" id="li-scope">
-              <option value="everyone">Everyone</option>
-              <optgroup label="Units">${units.map(u => `<option value="unit:${u.id}">${esc(u.name)}</option>`).join('')}</optgroup>
-              <optgroup label="Members">${people.map(p => `<option value="member:${p.id}">${esc(nameOf(p))}</option>`).join('')}</optgroup>
-            </select></div>
           <div class="error-box hidden" id="li-error" style="margin-bottom:14px"></div>
           <button class="btn primary" type="submit">Add entry</button>
           <p class="tiny muted" style="margin-top:10px">Documents are shared as links only — there is no file upload anywhere in the platform.</p>
@@ -2567,9 +3518,28 @@
 
       <div class="card">
         <div class="card-head"><h3>Broken link reports</h3><span class="tag ${(broken || []).length ? 'alert' : 'muted-tag'}">${(broken || []).length} open</span></div>
-        ${(broken || []).length ? (broken || []).map(b => `<div class="row">
-          <div class="row-main"><div class="t">${esc(b.title)}</div><div class="s">${esc(b.body || '')} · ${fmtDT(b.created_at)}</div></div>
-        </div>`).join('') : emptyState('No broken links reported', 'Members can report a dead link from their library view.')}
+        ${(broken || []).length ? `
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Report</th>
+                  <th>Target</th>
+                  <th>Reported At</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(broken || []).map(b => `
+                  <tr>
+                    <td><span class="cell-primary">${esc(b.title)}</span></td>
+                    <td><code class="mono-id">${esc(b.body || '—')}</code></td>
+                    <td class="col-nowrap">${fmtDT(b.created_at)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : emptyState('No broken links reported', 'Members can report a dead link from their library view.')}
       </div>
     `;
 
@@ -2587,45 +3557,57 @@
       const body = $('#li-body', v);
       if (!body) return;
       body.innerHTML = pg.items.length ? `
-        <div class="ds-list" id="li-list">
-          ${pg.items.map(i => {
-            const actions = [
-              { label: 'View details', icon: '📋', attrs: `data-view-lib="${i.id}"` },
-              { label: 'Access permissions', icon: '👥', attrs: `data-grant="${i.id}"` },
-              { label: 'Open link ↗', icon: '↗', attrs: `onclick="window.open('${esc(i.url)}', '_blank')"` },
-              { divider: true },
-              { label: 'Delete entry', icon: '🗑️', isAlert: true, attrs: `data-delitem="${i.id}"` },
-            ];
-            return `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">📄</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(i.title)}</span>
-                      ${i.category ? `<span class="tag muted-tag">${esc(i.category)}</span>` : ''}
-                      ${i.broken_link ? '<span class="tag alert">Broken link</span>' : ''}
-                    </div>
-                    <div class="ds-list-sub">
-                      <span>👤 Added by ${esc(nameOf(i.profiles))}</span>
-                      <span>·</span>
-                      <span>${i.open_count || 0} opens</span>
-                      <span>·</span>
-                      <span>Access: ${grantText(i.id)}</span>
-                    </div>
-                    ${i.description ? `<div class="ds-list-snippet">${esc(i.description)}</div>` : ''}
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <button type="button" class="btn sm" data-view-lib="${i.id}">View</button>
-                  <a class="btn sm ghost" href="${esc(i.url)}" target="_blank" rel="noopener">Open ↗</a>
-                  ${window.DS.renderActionMenu(actions)}
-                </div>
-              </div>
-            `;
-          }).join('')}
+        <div class="table-shell">
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Document</th>
+                  <th>Category</th>
+                  <th>Access Scope</th>
+                  <th>Added By</th>
+                  <th class="col-num">Opens</th>
+                  <th>Status</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pg.items.map(i => {
+                  const actions = [
+                    { label: 'View details', icon: IC.eye, attrs: `data-view-lib="${i.id}"` },
+                    { label: 'Access permissions', icon: IC.users, attrs: `data-grant="${i.id}"` },
+                    { label: 'Open link ↗', icon: IC.external, attrs: `onclick="window.open('${esc(i.url)}', '_blank')"` },
+                    { divider: true },
+                    { label: 'Delete entry', icon: IC.trash, isAlert: true, attrs: `data-delitem="${i.id}"` },
+                  ];
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-stack">
+                          <span class="cell-primary-wrap">${esc(i.title)}</span>
+                          ${i.description ? `<span class="cell-snippet" title="${esc(i.description)}">${esc(i.description)}</span>` : ''}
+                        </div>
+                      </td>
+                      <td class="col-nowrap">${i.category ? `<span class="tag muted-tag">${esc(i.category)}</span>` : '<span class="muted">—</span>'}</td>
+                      <td class="col-nowrap"><div class="cell-tags">${grantText(i.id)}</div></td>
+                      <td class="col-nowrap">${esc(nameOf(i.profiles))}</td>
+                      <td class="col-num"><b>${i.open_count || 0}</b></td>
+                      <td class="col-nowrap">${i.broken_link ? '<span class="tag alert">Broken link</span>' : '<span class="tag ok">Active</span>'}</td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button type="button" class="btn sm ghost" data-view-lib="${i.id}">View</button>
+                          <a class="btn sm" href="${esc(i.url)}" target="_blank" rel="noopener">Open ↗</a>
+                          ${window.DS.renderActionMenu(actions)}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${pg.renderBar('lib')}
         </div>
-        ${pg.renderBar('lib')}
       ` : emptyState((libQuery || libCat) ? 'No matching documents' : 'The library is empty', (libQuery || libCat) ? 'Try clearing the search or category filter.' : 'Add a link above and grant access to the people who need it.');
 
       $$('[data-view-lib]', body).forEach(b => b.addEventListener('click', () => {
@@ -2634,7 +3616,9 @@
         window.DS.showDetailsModal({
           title: item.title,
           subtitle: `Library document · ${item.category || 'General'}`,
+          iconHtml: IC.library,
           badgeHtml: item.broken_link ? '<span class="tag alert">Broken link</span>' : '<span class="tag ok">Active</span>',
+          wide: true,
           rows: [
             { label: 'Document title', value: item.title },
             { label: 'Category', value: item.category || 'None' },
@@ -2643,12 +3627,12 @@
             { label: 'Access scope', isHtml: true, value: grantText(item.id) },
             { label: 'Added by', value: nameOf(item.profiles) },
             { label: 'Total opens', value: String(item.open_count || 0) },
-            { label: 'Broken link reported', value: item.last_broken_report_at ? fmtDT(item.last_broken_report_at) : 'No broken reports' }
+            { label: 'Broken link reported', value: item.last_broken_report_at ? fmtDT(item.last_broken_report_at) : 'No broken reports' },
           ],
           actions: [
+            { label: 'Access permissions', onClick: () => grantModal(item.id, people, units, grants) },
             { label: 'Open document ↗', className: 'primary', href: item.url },
-            { label: 'Access permissions', onClick: () => grantModal(item.id, people, units, grants) }
-          ]
+          ],
         });
       }));
       $$('[data-grant]', body).forEach(b => b.addEventListener('click', () => grantModal(b.dataset.grant, people, units, grants)));
@@ -2699,23 +3683,41 @@
 
   function grantModal(itemId, people, units, grants) {
     const mine = (grants || []).filter(g => g.item_id === itemId);
+    const scopeLabel = (scope) => {
+      if (scope === 'everyone') return 'Everyone';
+      if (scope.startsWith('unit:')) {
+        const u = units.find(uu => uu.id === scope.slice(5));
+        return `Unit: ${u ? unitOptionLabel(u) : scope.slice(5)}`;
+      }
+      if (scope.startsWith('member:')) {
+        const p = people.find(pp => pp.id === scope.slice(7));
+        return `Member: ${nameOf(p)}`;
+      }
+      return scope;
+    };
     window.DS.modal.open(`
-      <h2 style="margin-bottom:6px">Who can open this link</h2>
-      <p class="muted small" style="margin-bottom:16px">Grant to everyone, a unit, or individual members.</p>
+      <div class="modal-head">
+        <div>
+          <h2 style="margin:0 0 4px">Access permissions</h2>
+          <p class="muted small" style="margin:0">Grant access to everyone, a unit, or individual members.</p>
+        </div>
+        <button type="button" class="btn sm ghost" id="gr-close-x" aria-label="Close" style="padding:4px 8px">✕</button>
+      </div>
       <form id="gr-form" novalidate>
         <div class="field"><label class="label" for="gr-scope">Add access</label>
           <select class="input" id="gr-scope">
             <option value="everyone">Everyone</option>
-            <optgroup label="Units">${units.map(u => `<option value="unit:${u.id}">${esc(u.name)}</option>`).join('')}</optgroup>
+            <optgroup label="Units">${units.map(u => `<option value="unit:${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</optgroup>
             <optgroup label="Members">${people.map(p => `<option value="member:${p.id}">${esc(nameOf(p))}</option>`).join('')}</optgroup>
           </select></div>
         <button class="btn primary" type="submit" style="width:100%;margin-bottom:18px">Grant access</button>
         <span class="label">Current access</span>
-        ${mine.length ? mine.map(g => `<div class="row" style="padding:8px 0"><div class="row-main"><div class="t" style="font-size:13px">${esc(g.scope)}</div></div>
-          <button class="btn sm ghost" data-rmgrant="${g.id}" aria-label="Remove access">Remove</button></div>`).join('')
+        ${mine.length ? `<div class="row-list">${mine.map(g => `<div class="row" style="padding:10px 14px"><div class="row-main"><div class="t" style="font-size:13px">${esc(scopeLabel(g.scope))}</div></div>
+          <button class="btn sm ghost alert" type="button" data-rmgrant="${g.id}" aria-label="Remove access">Remove</button></div>`).join('')}</div>`
         : '<div class="small muted">No access granted yet.</div>'}
-        <div style="display:flex;gap:10px;margin-top:16px"><button class="btn" style="flex:1" type="button" id="gr-done">Done</button></div>
+        <div class="modal-actions" style="margin-top:16px"><button class="btn" type="button" id="gr-done">Done</button></div>
       </form>`);
+    $('#gr-close-x')?.addEventListener('click', window.DS.modal.close);
     $('#gr-done').addEventListener('click', window.DS.modal.close);
     $('#gr-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2735,7 +3737,7 @@
   }
 
   /* ============================================================
-     CHANNELS (admin) — announcements + channel creation
+     CHANNELS (admin)
      ============================================================ */
   window.renderChannelsAdmin = async function (v) {
     if (window.DS && window.DS.renderChannelsWorkspace) {
@@ -2745,10 +3747,6 @@
 
   /* ============================================================
      ADMIN-ONLY ROUTES
-     Shared routes (tasks, units, meetings, ideas, scores, library,
-     leave, channels, dashboard) are registered once in ds.member.js
-     and dispatch on the active role, so the role switcher works
-     on every screen. Only admin-exclusive routes live here.
      ============================================================ */
   window.DS.registerRoute('calendar', {
     title: 'Calendar & leave', sub: 'Months, weeks, holidays, days off, leave approvals',

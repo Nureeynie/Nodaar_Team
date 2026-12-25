@@ -5,7 +5,23 @@
   const { isAdmin } = window.DS.auth;
   const toast = window.DS.toast;
 
-  const SECTIONS = ['Operations','Team','Reseller','Supplier','Customers','Social Media','Logistics','Finance','Mission and Vision','Research','Product/App','Others'];
+  const SECTIONS = [
+    'Product Operations (Technology)',
+    'User Acquisition',
+    'Internal Operations',
+    'Operations',
+    'Team',
+    'Reseller',
+    'Supplier',
+    'Customers',
+    'Social Media',
+    'Logistics',
+    'Finance',
+    'Mission and Vision',
+    'Research',
+    'Product/App',
+    'Others',
+  ];
 
   // small bordered status tag, matching the admin side
   function statusTagLocal(s) {
@@ -127,35 +143,35 @@
           <button class="btn sm ghost" data-goto="report">View all records</button>
         </div>
         ${(pastReports && pastReports.length) ? `
-          <div class="ds-list">
-            ${pastReports.map(r => `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">📅</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${fmtD(r.report_date)}${r.is_late ? ' <span class="tag alert">Late</span>' : ''}</span>
-                      ${r.status === 'Approved' ? `<span class="status-pill approved">✓ Approved</span>` :
-                        r.status === 'Rejected' ? `<span class="status-pill rejected">✕ Resubmit</span>` :
-                        `<span class="status-pill submitted">⏳ ${esc(r.status)}</span>`}
-                      ${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending</span>'}
-                    </div>
-                    <div class="ds-list-sub">
-                      Submitted ${fmtDT(r.submitted_at)}${r.mood ? ` · Mood ${r.mood}/5` : ''}
-                    </div>
-                    ${(r.doing_today || r.review_note) ? `
-                      <div class="ds-list-snippet">
-                        ${r.doing_today ? `<b>Plan:</b> ${esc(r.doing_today.slice(0, 100))}${r.doing_today.length > 100 ? '…' : ''}` : ''}
-                        ${r.review_note ? `${r.doing_today ? ' · ' : ''}<b>Feedback:</b> ${esc(r.review_note)}` : ''}
-                      </div>
-                    ` : ''}
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <button type="button" class="btn sm" data-dash-view-rep="${r.id}">View</button>
-                </div>
-              </div>
-            `).join('')}
+          <div class="table-wrap">
+            <table class="ds">
+              <thead>
+                <tr>
+                  <th>Report Date</th>
+                  <th>Today's Plan</th>
+                  <th>Status</th>
+                  <th>Timing</th>
+                  <th>Score</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pastReports.map(r => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${fmtD(r.report_date)}</span></td>
+                    <td><div class="cell-snippet" title="${esc(r.doing_today || '')}">${esc(r.doing_today || '—')}</div></td>
+                    <td class="col-nowrap">
+                      ${r.status === 'Approved' ? `<span class="status-pill approved">Approved</span>` :
+                        r.status === 'Rejected' ? `<span class="status-pill rejected">Resubmit</span>` :
+                        `<span class="status-pill submitted">${esc(r.status)}</span>`}
+                    </td>
+                    <td class="col-nowrap">${r.is_late ? `<span class="tag alert">Late by ${r.late_minutes}m</span>` : '<span class="tag ok">On time</span>'}</td>
+                    <td class="col-nowrap">${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending</span>'}</td>
+                    <td class="col-actions"><button type="button" class="btn sm ghost" data-dash-view-rep="${r.id}">View</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         ` : `<div class="empty" style="padding:20px"><div class="hint">No submission records yet. Submit your daily scrum to see records here.</div></div>`}
       </div>
@@ -168,28 +184,91 @@
           </div>
           <button class="btn sm ghost" data-goto="tasks">View all</button>
         </div>
-        ${openTasks.length ? openTasks.slice(0, 5).map(t => `
-          <div class="row"><div class="row-main">
-            <div class="t" style="word-break:normal;overflow-wrap:break-word">${esc(t.title)} ${t.due_date && t.due_date < date ? '<span class="tag alert">Overdue</span>' : ''}</div>
-            <div class="s">${esc(t.status || 'To do')} · due ${fmtD(t.due_date)}${t.priority ? ' · ' + esc(t.priority) : ''}</div>
+        ${openTasks.length ? `
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Task</th>
+                  <th>Priority</th>
+                  <th>Due Date</th>
+                  <th>Status</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${openTasks.slice(0, 5).map(t => {
+                  const isOverdue = t.due_date && t.due_date < date;
+                  return `
+                    <tr>
+                      <td><span class="cell-primary-wrap">${esc(t.title)}</span></td>
+                      <td class="col-nowrap"><span class="tag ${t.priority === 'Critical' || t.priority === 'High' ? 'alert' : 'muted-tag'}">${esc(t.priority || 'Medium')}</span></td>
+                      <td class="col-nowrap">${isOverdue ? `<span class="tag alert">Overdue · ${fmtD(t.due_date)}</span>` : fmtD(t.due_date)}</td>
+                      <td class="col-nowrap"><span class="tag muted-tag">${esc(t.status || 'To do')}</span></td>
+                      <td class="col-actions"><button type="button" class="btn sm ghost" data-dash-view-task="${t.id}">View</button></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
-          <button type="button" class="btn sm ghost" data-dash-view-task="${t.id}" style="padding:2px 8px;font-size:12px">View</button>
-          </div>`).join('') : `<div class="empty" style="padding:20px"><div class="hint">${(tasks || []).length ? `All ${(tasks || []).length} assigned tasks completed ✓` : 'No open tasks. Nice.'}</div></div>`}
+        ` : `<div class="empty" style="padding:20px"><div class="hint">${(tasks || []).length ? `All ${(tasks || []).length} assigned tasks completed ✓` : 'No open tasks. Nice.'}</div></div>`}
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>This week — idea & problem</h3><button class="btn sm ghost" data-goto="ideas">Open</button></div>
-        ${(fb && fb.length) ? fb.map(f => `<div class="row"><div class="row-main"><div class="t" style="word-break:normal;overflow-wrap:break-word">${f.type === 'idea' ? '💡 Idea' : '⚠️ Problem'} · ${esc(f.periods?.label || '')}</div><div class="s" style="word-break:normal;overflow-wrap:break-word">${esc(f.content).slice(0, 90)}…</div></div>
-          <span class="tag ${f.status === 'Rejected' || f.status === 'Dismissed' ? 'alert' : f.status === 'Open' ? 'muted-tag' : 'ok'}" style="white-space:nowrap">${f.status}</span>
-          <button type="button" class="btn sm ghost" data-dash-view-fb="${f.id}" style="padding:2px 8px;font-size:12px">View</button>
-        </div>`).join('')
-        : `<div class="empty" style="padding:20px"><div class="hint">Submit one idea and one problem this week.</div><button class="btn sm" data-goto="ideas">Add now</button></div>`}
+        <div class="card-head"><h3>This week — idea &amp; problem</h3><button class="btn sm ghost" data-goto="ideas">Open</button></div>
+        ${(fb && fb.length) ? `
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Type</th>
+                  <th>Period</th>
+                  <th>Summary</th>
+                  <th>Status</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${fb.map(f => `
+                  <tr>
+                    <td class="col-nowrap"><span class="tag ${f.type === 'idea' ? 'brand' : 'alert'}">${f.type === 'idea' ? 'Idea' : 'Problem'}</span></td>
+                    <td class="col-nowrap">${esc(f.periods?.label || '—')}</td>
+                    <td><div class="cell-snippet">${esc(f.title || f.content || '—')}</div></td>
+                    <td class="col-nowrap"><span class="tag ${f.status === 'Rejected' || f.status === 'Dismissed' ? 'alert' : f.status === 'Open' ? 'muted-tag' : 'ok'}">${esc(f.status)}</span></td>
+                    <td class="col-actions"><button type="button" class="btn sm ghost" data-dash-view-fb="${f.id}">View</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty" style="padding:20px"><div class="hint">Submit one idea and one problem this week.</div><button class="btn sm" data-goto="ideas">Add now</button></div>`}
       </div>
 
       <div class="card">
         <div class="card-head"><h3>My units &amp; OKRs</h3><button class="btn sm ghost" data-goto="units">View all</button></div>
-        ${units.length ? units.map(u => `<div class="row"><div class="row-main"><div class="t" style="word-break:normal;overflow-wrap:break-word">${esc(u.units?.name || 'Unit')}</div><div class="s">${u.units?.description ? esc(u.units.description) + ' · ' : ''}Role: ${esc(u.positions?.title || 'Member')}</div></div><span class="tag brand">${esc(u.positions?.title || 'Member')}</span></div>`).join('')
-        : `<div class="empty" style="padding:20px"><div class="hint">You are not in a unit yet.</div></div>`}
+        ${units.length ? `
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Unit</th>
+                  <th>Description</th>
+                  <th>My Role</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${units.map(u => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${esc(u.units?.name || 'Unit')}</span></td>
+                    <td><div class="cell-snippet">${esc(u.units?.description || '—')}</div></td>
+                    <td class="col-nowrap"><span class="tag brand">${esc(u.positions?.title || 'Member')}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty" style="padding:20px"><div class="hint">You are not in a unit yet.</div></div>`}
       </div>
 
       ${annPosts.length ? `<div class="card"><div class="card-head"><h3>Announcements</h3></div>
@@ -356,52 +435,68 @@
               <span class="tag muted-tag">${pg.curPage} / ${pg.totalPages}</span>
             </div>
             ${pg.items.length ? `
-              <div class="ds-list">
-                ${pg.items.map(r => {
-                  const actions = [
-                    { label: 'View full report', icon: '📄', attrs: `data-view-rep="${r.id}"` },
-                    { divider: true },
-                    (r.status === 'Submitted' || r.status === 'Rejected')
-                      ? { label: 'Edit in form', icon: '✏️', attrs: `data-fill-rep="${r.id}"` }
-                      : null,
-                    r.evidence_url ? { label: 'Open evidence link', icon: '↗', attrs: `onclick="window.open('${esc(r.evidence_url)}', '_blank')"` } : null,
-                    isAdmin() ? { divider: true } : null,
-                    isAdmin() ? { label: 'Delete record', icon: '🗑️', isAlert: true, attrs: `data-del-rep="${r.id}"` } : null,
-                  ];
-                  return `
-                    <div class="ds-list-card">
-                      <div class="ds-list-main">
-                        <div class="ds-list-icon">📅</div>
-                        <div class="ds-list-content">
-                          <div class="ds-list-title-row">
-                            <span class="ds-list-title">${fmtD(r.report_date)}${r.is_late ? ` <span class="tag alert" style="font-size:10px;padding:1px 6px">Late by ${r.late_minutes}m</span>` : ''}</span>
-                            ${r.status === 'Approved' ? `<span class="status-pill approved">✓ Approved</span>` :
-                              r.status === 'Rejected' ? `<span class="status-pill rejected">✕ Resubmit</span>` :
-                              `<span class="status-pill submitted">⏳ ${esc(r.status)}</span>`}
-                            ${r.score != null ? `<span class="tag ok"><b>Score: ${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending score</span>'}
-                            ${r.mood ? `<span class="tag muted-tag">Mood ${r.mood}/5</span>` : ''}
-                          </div>
-                          <div class="ds-list-sub">
-                            Submitted ${fmtDT(r.submitted_at)}${r.evidence_url ? ` · <a href="${esc(r.evidence_url)}" target="_blank" rel="noopener">Evidence link ↗</a>` : ''}
-                          </div>
-                          ${(r.doing_today || r.review_note) ? `
-                            <div class="ds-list-snippet">
-                              ${r.doing_today ? `<b>Today:</b> ${esc(r.doing_today.slice(0, 110))}${r.doing_today.length > 110 ? '…' : ''}` : ''}
-                              ${r.review_note ? `${r.doing_today ? ' · ' : ''}<b>Feedback:</b> ${esc(r.review_note)}` : ''}
-                            </div>
-                          ` : ''}
-                        </div>
-                      </div>
-                      <div class="ds-list-actions">
-                        <button type="button" class="btn sm" data-view-rep="${r.id}">View</button>
-                        ${window.DS.renderActionMenu(actions)}
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
+              <div class="table-shell">
+                <div class="table-wrap">
+                  <table class="ds ds-wide">
+                    <thead>
+                      <tr>
+                        <th>Report Date</th>
+                        <th>Today's Plan</th>
+                        <th>Status</th>
+                        <th>Timing</th>
+                        <th>Score</th>
+                        <th>Admin Feedback</th>
+                        <th class="col-actions">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${pg.items.map(r => {
+                        const actions = [
+                          { label: 'View full report', icon: window.DS.icons.eye, attrs: `data-view-rep="${r.id}"` },
+                          (r.status === 'Submitted' || r.status === 'Rejected')
+                            ? { label: 'Edit in form', icon: window.DS.icons.edit, attrs: `data-fill-rep="${r.id}"` }
+                            : null,
+                          r.evidence_url ? { label: 'Open evidence link', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(r.evidence_url)}', '_blank')"` } : null,
+                          isAdmin() ? { divider: true } : null,
+                          isAdmin() ? { label: 'Delete record', icon: window.DS.icons.trash, isAlert: true, attrs: `data-del-rep="${r.id}"` } : null,
+                        ];
+                        return `
+                          <tr>
+                            <td class="col-nowrap">
+                              <div class="cell-stack">
+                                <span class="cell-primary">${fmtD(r.report_date)}</span>
+                                <span class="cell-secondary">${fmtDT(r.submitted_at)}</span>
+                              </div>
+                            </td>
+                            <td><div class="cell-snippet" title="${esc(r.doing_today || '')}">${esc(r.doing_today || '—')}</div></td>
+                            <td class="col-nowrap">
+                              ${r.status === 'Approved' ? `<span class="status-pill approved">Approved</span>` :
+                                r.status === 'Rejected' ? `<span class="status-pill rejected">Resubmit</span>` :
+                                `<span class="status-pill submitted">${esc(r.status)}</span>`}
+                            </td>
+                            <td class="col-nowrap">
+                              ${r.is_late ? `<span class="tag alert">Late by ${r.late_minutes}m</span>` : '<span class="tag ok">On time</span>'}
+                            </td>
+                            <td class="col-nowrap">
+                              ${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending</span>'}
+                            </td>
+                            <td>
+                              ${r.review_note ? `<div class="cell-snippet" title="${esc(r.review_note)}">${esc(r.review_note)}</div>` : '<span class="muted small">—</span>'}
+                            </td>
+                            <td class="col-actions">
+                              <div class="cell-actions">
+                                <button type="button" class="btn sm ghost" data-view-rep="${r.id}">View</button>
+                                ${window.DS.renderActionMenu(actions)}
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+                ${pg.renderBar('records')}
               </div>
-
-              ${pg.renderBar('records')}
             ` : `<div class="empty"><div class="big">No submission records yet</div><div class="hint">Your daily scrum records will appear here as you submit them.</div></div>`}
           </div>
         `;
@@ -629,49 +724,72 @@
           </div>
 
           ${pg.items.length ? `
-            <div class="ds-list">
-              ${pg.items.map(t => {
-                const isDone = isDoneTask(t);
-                const isReview = isReviewTask(t);
-                const overdue = t.due_date && t.due_date < date && !isDone;
-                const latestUpd = updates.find(u => u.task_id === t.id);
-                const actions = [
-                  { label: 'View task details', icon: '📋', attrs: `data-view-task="${t.id}"` },
-                  !isDone ? { label: 'Update status / evidence', icon: '✏️', attrs: `data-update-task="${t.id}"` } : null,
-                  !isDone ? { label: 'Mark Completed ✓', icon: '✅', attrs: `data-quick-done="${t.id}"` } : null,
-                  (!isDone && !isReview) ? { label: 'Submit for Review', icon: '⏳', attrs: `data-quick-review="${t.id}"` } : null,
-                  { divider: true },
-                  !isDone ? { label: 'Request extension', icon: '⏱️', attrs: `data-ext="${t.id}"` } : null,
-                  t.evidence_url ? { label: 'Open evidence link', icon: '↗', attrs: `onclick="window.open('${esc(t.evidence_url)}', '_blank')"` } : null,
-                ];
-                return `
-                  <div class="ds-list-card ${isDone ? 'task-done' : ''}">
-                    <div class="ds-list-main">
-                      <div class="ds-list-icon">${isDone ? '✅' : isReview ? '⏳' : '📋'}</div>
-                      <div class="ds-list-content">
-                        <div class="ds-list-title-row">
-                          <span class="ds-list-title">${esc(t.title)}${t.extension_requested && !isDone ? ' <span class="tag muted-tag">Extension</span>' : ''}</span>
-                          <span class="tag ${isDone ? 'ok' : isReview ? 'brand' : (t.status === 'In Progress' || t.status === 'In progress') ? '' : 'muted-tag'}">${isDone ? '✓ Completed' : esc(t.status || 'To do')}</span>
-                          ${overdue ? '<span class="tag alert">Overdue</span>' : ''}
-                        </div>
-                        <div class="ds-list-sub">
-                          Due ${t.due_date ? fmtD(t.due_date) : 'No due date'}${t.priority ? ' · ' + esc(t.priority) : ''}${t.evidence_url ? ` · <a href="${esc(t.evidence_url)}" target="_blank" rel="noopener">Evidence ↗</a>` : ''}
-                        </div>
-                        ${t.description ? `<div class="ds-list-snippet">${esc(t.description.slice(0, 140))}${t.description.length > 140 ? '…' : ''}</div>` : ''}
-                        ${latestUpd ? `<div class="ds-list-sub" style="margin-top:4px"><span>Latest note (${fmtD(latestUpd.update_date)}): ${esc((latestUpd.description || '').slice(0, 90))}</span></div>` : ''}
-                      </div>
-                    </div>
-                    <div class="ds-list-actions">
-                      ${!isDone ? `<button type="button" class="btn sm ${isReview ? '' : 'primary'}" data-update-task="${t.id}">${isReview ? 'Update' : 'Complete'}</button>` : ''}
-                      <button type="button" class="btn sm" data-view-task="${t.id}">View</button>
-                      ${window.DS.renderActionMenu(actions)}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
+            <div class="table-shell">
+              <div class="table-wrap">
+                <table class="ds ds-wide">
+                  <thead>
+                    <tr>
+                      <th>Task</th>
+                      <th>Priority</th>
+                      <th>Due Date</th>
+                      <th>Status</th>
+                      <th>Evidence</th>
+                      <th>Latest Note</th>
+                      <th class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${pg.items.map(t => {
+                      const isDone = isDoneTask(t);
+                      const isReview = isReviewTask(t);
+                      const overdue = t.due_date && t.due_date < date && !isDone;
+                      const latestUpd = updates.find(u => u.task_id === t.id);
+                      const actions = [
+                        { label: 'View task details', icon: window.DS.icons.eye, attrs: `data-view-task="${t.id}"` },
+                        !isDone ? { label: 'Update status / evidence', icon: window.DS.icons.edit, attrs: `data-update-task="${t.id}"` } : null,
+                        !isDone ? { label: 'Mark Completed', icon: window.DS.icons.check, attrs: `data-quick-done="${t.id}"` } : null,
+                        (!isDone && !isReview) ? { label: 'Submit for Review', icon: window.DS.icons.inbox, attrs: `data-quick-review="${t.id}"` } : null,
+                        { divider: true },
+                        !isDone ? { label: 'Request extension', icon: window.DS.icons.calendar, attrs: `data-ext="${t.id}"` } : null,
+                        t.evidence_url ? { label: 'Open evidence link', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(t.evidence_url)}', '_blank')"` } : null,
+                      ];
+                      return `
+                        <tr>
+                          <td>
+                            <div class="cell-stack">
+                              <span class="cell-primary-wrap">${esc(t.title)}</span>
+                              ${t.description ? `<span class="cell-snippet" title="${esc(t.description)}">${esc(t.description)}</span>` : ''}
+                            </div>
+                          </td>
+                          <td class="col-nowrap"><span class="tag ${t.priority === 'Critical' || t.priority === 'High' ? 'alert' : 'muted-tag'}">${esc(t.priority || 'Medium')}</span></td>
+                          <td class="col-nowrap">
+                            ${overdue ? `<span class="tag alert">Overdue · ${fmtD(t.due_date)}</span>` : (t.due_date ? fmtD(t.due_date) : '<span class="muted">No deadline</span>')}
+                            ${t.extension_requested && !isDone ? ' <span class="tag muted-tag">Ext</span>' : ''}
+                          </td>
+                          <td class="col-nowrap">
+                            <span class="tag ${isDone ? 'ok' : isReview ? 'brand' : 'muted-tag'}">${isDone ? 'Completed' : esc(t.status || 'To do')}</span>
+                          </td>
+                          <td class="col-nowrap">
+                            ${t.evidence_url ? `<a href="${esc(t.evidence_url)}" target="_blank" rel="noopener" class="small">Open ↗</a>` : '<span class="muted small">—</span>'}
+                          </td>
+                          <td>
+                            ${latestUpd ? `<div class="cell-snippet" title="${esc(latestUpd.description || '')}">${fmtD(latestUpd.update_date)}: ${esc(latestUpd.description || '')}</div>` : '<span class="muted small">—</span>'}
+                          </td>
+                          <td class="col-actions">
+                            <div class="cell-actions">
+                              ${!isDone ? `<button type="button" class="btn sm ${isReview ? '' : 'primary'}" data-update-task="${t.id}">${isReview ? 'Update' : 'Complete'}</button>` : ''}
+                              <button type="button" class="btn sm ghost" data-view-task="${t.id}">View</button>
+                              ${window.DS.renderActionMenu(actions)}
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+              ${pg.renderBar('tasks')}
             </div>
-
-            ${pg.renderBar('tasks')}
           ` : `<div class="empty"><div class="big">${taskFilter === 'all' ? 'No tasks assigned' : 'No matching tasks'}</div><div class="hint">${taskFilter === 'all' ? 'Tasks assigned to you will appear here.' : 'Switch filter tabs above to view other deliverables.'}</div></div>`}
         </div>`;
 
@@ -910,29 +1028,50 @@
             <div class="unit-card">
               <div class="unit-card-head">
                 <div class="ds-list-main">
-                  <div class="ds-list-icon">🏢</div>
+                  <div class="cell-icon">${window.DS.icons.units}</div>
                   <div class="ds-list-content">
                     <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(unitObj.name || 'Unit')}</span>
+                      <span class="ds-list-title" style="font-size:15px">${esc(unitObj.name || 'Unit')}</span>
                       <span class="tag brand">${esc(u.positions?.title || 'Member')}</span>
                       <span class="tag muted-tag">${unitMates.length} member${unitMates.length === 1 ? '' : 's'}</span>
                     </div>
-                    <div class="ds-list-sub">
+                    <div class="ds-list-sub" style="margin-top:4px">
                       ${lead ? `<span>Lead: <b>${esc(nameOf(lead))}</b></span>` : '<span>No lead assigned</span>'}
                       ${unitObj.description ? `<span>·</span><span>${esc(unitObj.description)}</span>` : ''}
                     </div>
                   </div>
                 </div>
-                <button type="button" class="btn sm" data-view-unit="${u.unit_id}">View team</button>
+                <button type="button" class="btn sm" data-view-unit="${u.unit_id}">Unit details</button>
               </div>
               ${unitMates.length ? `
-                <div class="unit-card-body">
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                    ${unitMates.slice(0, 6).map(m => {
-                      const nm = nameOf(m.profiles);
-                      return `<span class="tag muted-tag" title="${esc(nm)} (${esc(m.positions?.title || 'Member')})">${esc(nm)}${m.positions?.title ? ' · ' + esc(m.positions.title) : ''}</span>`;
-                    }).join('')}
-                    ${unitMates.length > 6 ? `<span class="tiny muted">+${unitMates.length - 6} more</span>` : ''}
+                <div class="unit-card-body" style="padding:0">
+                  <div class="table-wrap" style="border:0;border-radius:0">
+                    <table class="ds ds-compact">
+                      <thead>
+                        <tr>
+                          <th>Teammate</th>
+                          <th>Work Email</th>
+                          <th>Role in Unit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${unitMates.map(m => {
+                          const nm = nameOf(m.profiles);
+                          return `
+                            <tr>
+                              <td>
+                                <div class="cell-user">
+                                  <div class="cell-avatar">${esc(window.DS.getInitials(nm))}</div>
+                                  <span class="cell-primary">${esc(nm)}</span>
+                                </div>
+                              </td>
+                              <td class="col-nowrap"><span class="cell-secondary">${esc(m.profiles?.email || '—')}</span></td>
+                              <td class="col-nowrap"><span class="tag muted-tag">${esc(m.positions?.title || 'Member')}</span></td>
+                            </tr>
+                          `;
+                        }).join('')}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               ` : ''}
@@ -951,34 +1090,49 @@
           <span class="tag muted-tag">${okrs.length} total</span>
         </div>
         ${okrs.length ? `
-          <div class="ds-list">
-            ${okrs.map(o => {
-              const krs = o.key_results || [];
-              const prog = Math.max(0, Math.min(100, Number(o.progress || 0)));
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-icon">🎯</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${esc(o.title || o.objective || 'OKR')}</span>
-                        <span class="tag ${o.status === 'Done' ? 'ok' : o.status === 'Off Track' ? 'alert' : o.status === 'At Risk' ? 'brand' : 'muted-tag'}">${esc(o.status || 'On Track')}</span>
-                        <span class="tag muted-tag">${esc(o.units?.name || 'Company-wide')}</span>
-                      </div>
-                      ${o.description ? `<div class="ds-list-sub">${esc(o.description)}</div>` : ''}
-                      <div style="display:flex;align-items:center;gap:10px;margin-top:8px;max-width:380px">
-                        <div class="progress" style="flex:1"><div style="width:${prog}%"></div></div>
-                        <span class="small" style="font-weight:800;font-variant-numeric:tabular-nums">${prog}%</span>
-                      </div>
-                      ${krs.length ? `<div class="ds-list-snippet">${krs.map(k => `${esc(k.title)} (<b>${k.progress || 0}%</b>)`).join(' · ')}</div>` : ''}
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button type="button" class="btn sm" data-view-okr="${o.id}">View</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Objective</th>
+                  <th>Scope</th>
+                  <th>Key Results</th>
+                  <th>Progress</th>
+                  <th>Status</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${okrs.map(o => {
+                  const krs = o.key_results || [];
+                  const prog = Math.max(0, Math.min(100, Number(o.progress || 0)));
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-stack">
+                          <span class="cell-primary-wrap">${esc(o.title || o.objective || 'OKR')}</span>
+                          ${o.description ? `<span class="cell-snippet">${esc(o.description)}</span>` : ''}
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><span class="tag muted-tag">${esc(o.units?.name || 'Company-wide')}</span></td>
+                      <td>
+                        ${krs.length
+                          ? `<div class="cell-stack">${krs.map(k => `<span class="small">${esc(k.title)} <span class="muted">(${k.progress || 0}%)</span></span>`).join('')}</div>`
+                          : '<span class="muted small">No key results</span>'}
+                      </td>
+                      <td class="col-nowrap" style="min-width:150px">
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <div class="progress" style="flex:1;min-width:80px"><div style="width:${prog}%"></div></div>
+                          <span class="small" style="font-weight:800;font-variant-numeric:tabular-nums">${prog}%</span>
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><span class="tag ${o.status === 'Done' ? 'ok' : o.status === 'Off Track' ? 'alert' : o.status === 'At Risk' ? 'brand' : 'muted-tag'}">${esc(o.status || 'On Track')}</span></td>
+                      <td class="col-actions"><button type="button" class="btn sm ghost" data-view-okr="${o.id}">View</button></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         ` : `<div class="empty"><div class="big">No OKRs shared</div><div class="hint">OKRs for your units will appear here.</div></div>`}
       </div>`;
@@ -992,6 +1146,7 @@
       window.DS.showDetailsModal({
         title: unitObj.name || 'Unit',
         subtitle: unitObj.description || 'Unit roster and your role',
+        iconHtml: window.DS.icons.units,
         badgeHtml: `<span class="tag brand">${esc(u.positions?.title || 'Member')}</span>`,
         rows: [
           { label: 'Unit name', value: unitObj.name || '—' },
@@ -1015,6 +1170,7 @@
       window.DS.showDetailsModal({
         title: o.title || o.objective || 'OKR',
         subtitle: o.units?.name || 'Company-wide',
+        iconHtml: window.DS.icons.target,
         badgeHtml: `<span class="tag ${o.status === 'Done' ? 'ok' : o.status === 'Off Track' ? 'alert' : 'brand'}">${esc(o.status || 'On Track')} · ${o.progress || 0}%</span>`,
         rows: [
           { label: 'Objective', value: o.title || o.objective || '—' },
@@ -1056,41 +1212,59 @@
             </div>
           </div>
           ${pg.items.length ? `
-            <div class="ds-list">
-              ${pg.items.map(raw => {
-                const m = window.DS.meeting(raw);
-                const actions = [
-                  { label: 'View details', icon: '📋', attrs: `data-view-meeting="${m.id}"` },
-                  { label: 'File meeting report', icon: '📝', attrs: `data-mr="${m.id}" data-title="${esc(m.title)}"` },
-                  m.link ? { label: 'Join meeting', icon: '↗', attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
-                  m.notes_link ? { label: 'Notes link', icon: '📄', attrs: `onclick="window.open('${esc(m.notes_link)}', '_blank')"` } : null,
-                ];
-                return `
-                  <div class="ds-list-card">
-                    <div class="ds-list-main">
-                      <div class="ds-list-icon">👥</div>
-                      <div class="ds-list-content">
-                        <div class="ds-list-title-row">
-                          <span class="ds-list-title">${esc(m.title)}</span>
-                          <span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span>
-                        </div>
-                        <div class="ds-list-sub">
-                          ${fmtDT(m.starts_at)}${m.link ? ` · <a href="${esc(m.link)}" target="_blank" rel="noopener">Join link ↗</a>` : ''}
-                        </div>
-                        ${(m.description || m.agenda) ? `<div class="ds-list-snippet">${esc((m.description || m.agenda).slice(0, 110))}${(m.description || m.agenda).length > 110 ? '…' : ''}</div>` : ''}
-                      </div>
-                    </div>
-                    <div class="ds-list-actions">
-                      <button type="button" class="btn sm ghost" data-view-meeting="${m.id}">View</button>
-                      <button type="button" class="btn sm" data-mr="${m.id}" data-title="${esc(m.title)}">Report</button>
-                      ${window.DS.renderActionMenu(actions)}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
+            <div class="table-shell">
+              <div class="table-wrap">
+                <table class="ds ds-wide">
+                  <thead>
+                    <tr>
+                      <th>Meeting</th>
+                      <th>Schedule</th>
+                      <th>Target Unit</th>
+                      <th>Links</th>
+                      <th class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${pg.items.map(raw => {
+                      const m = window.DS.meeting(raw);
+                      const actions = [
+                        { label: 'View details', icon: window.DS.icons.eye, attrs: `data-view-meeting="${m.id}"` },
+                        { label: 'File meeting report', icon: window.DS.icons.report, attrs: `data-mr="${m.id}" data-title="${esc(m.title)}"` },
+                        m.link ? { label: 'Join meeting', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
+                        m.notes_link ? { label: 'Notes link', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(m.notes_link)}', '_blank')"` } : null,
+                      ];
+                      return `
+                        <tr>
+                          <td>
+                            <div class="cell-stack">
+                              <span class="cell-primary-wrap">${esc(m.title)}</span>
+                              ${(m.description || m.agenda) ? `<span class="cell-snippet">${esc(m.description || m.agenda)}</span>` : ''}
+                            </div>
+                          </td>
+                          <td class="col-nowrap">${fmtDT(m.starts_at)}</td>
+                          <td class="col-nowrap"><span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span></td>
+                          <td class="col-nowrap">
+                            <div class="cell-tags">
+                              ${m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" class="small">Join ↗</a>` : ''}
+                              ${m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" class="small">Notes ↗</a>` : ''}
+                              ${(!m.link && !m.notes_link) ? '<span class="muted small">—</span>' : ''}
+                            </div>
+                          </td>
+                          <td class="col-actions">
+                            <div class="cell-actions">
+                              <button type="button" class="btn sm ghost" data-view-meeting="${m.id}">View</button>
+                              <button type="button" class="btn sm primary" data-mr="${m.id}" data-title="${esc(m.title)}">File report</button>
+                              ${window.DS.renderActionMenu(actions)}
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+              ${pg.renderBar('meetings')}
             </div>
-
-            ${pg.renderBar('meetings')}
           ` : `<div class="empty"><div class="big">No meetings</div><div class="hint">Upcoming meetings will appear here.</div></div>`}
         </div>
       `;
@@ -1218,7 +1392,8 @@
       const content = $(`#fb-desc-${type}`).value.trim();
       if (!title || !content) return toast('Title and description are required.', true);
       if (!period) return toast('This week has no period yet — ask an admin to create it.', true);
-      const payload = { user_id: S.user.id, period_id: period.id, type, title, content, status: 'Submitted' };
+      const section = $(`#fb-sec-${type}`).value;
+      const payload = { user_id: S.user.id, period_id: period.id, type, section, title, content, status: 'Submitted' };
       if (type === 'problem') payload.severity = $(`#fb-sev-${type}`).value;
       const { error } = await sb.from('weekly_feedback').upsert(payload, { onConflict: 'user_id,period_id,type' });
       if (error) return toast(error.message, true);
@@ -1292,26 +1467,31 @@
       .filter(r => r.score != null)
       .sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || '')));
     const scoredHtml = scored.length ? `
-      <div class="ds-list">
-        ${scored.slice(0, 10).map(r => `
-          <div class="ds-list-card">
-            <div class="ds-list-main">
-              <div class="ds-list-icon">📅</div>
-              <div class="ds-list-content">
-                <div class="ds-list-title-row">
-                  <span class="ds-list-title">${fmtD(r.report_date)}${r.is_late ? ' <span class="tag alert">Late</span>' : ''}</span>
-                  <span class="tag ok"><b>${r.score}/100</b></span>
-                  ${statusTagLocal(r.status)}
-                </div>
-                <div class="ds-list-sub">Scored daily report</div>
-                ${r.review_note ? `<div class="ds-list-snippet"><b>Feedback:</b> ${esc(r.review_note)}</div>` : ''}
-              </div>
-            </div>
-            <div class="ds-list-actions">
-              <button type="button" class="btn sm" data-view-scored-rep="${r.id}">View</button>
-            </div>
-          </div>
-        `).join('')}
+      <div class="table-wrap">
+        <table class="ds">
+          <thead>
+            <tr>
+              <th>Report Date</th>
+              <th>Status</th>
+              <th>Timing</th>
+              <th>Score</th>
+              <th>Admin Feedback</th>
+              <th class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${scored.slice(0, 10).map(r => `
+              <tr>
+                <td class="col-nowrap"><span class="cell-primary">${fmtD(r.report_date)}</span></td>
+                <td class="col-nowrap">${statusTagLocal(r.status)}</td>
+                <td class="col-nowrap">${r.is_late ? `<span class="tag alert">Late by ${lateBy(r.late_minutes)}</span>` : '<span class="tag ok">On time</span>'}</td>
+                <td class="col-nowrap"><span class="tag ok"><b>${r.score}/100</b></span></td>
+                <td><div class="cell-snippet">${esc(r.review_note || '—')}</div></td>
+                <td class="col-actions"><button type="button" class="btn sm ghost" data-view-scored-rep="${r.id}">View</button></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
       </div>
     ` : '';
 
@@ -1356,35 +1536,57 @@
       <div class="card">
         <div class="card-head"><h3>Weekly score sheet</h3></div>
         ${list.length ? `
-          <div class="ds-list">
-            ${list.map(s => `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">📊</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(s.periods?.label || 'Weekly score')} ${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : ''}</span>
-                      <span class="tag ok"><b>${s.manual_override ?? s.weighted_total}/100</b></span>
-                    </div>
-                    <div class="ds-list-sub">Weighted score breakdown</div>
-                    <div class="ds-list-snippet">
-                      ${crits.map(c => `${esc(c.label)}: <b>${s.criterion_scores?.[c.key] ?? '—'}</b>`).join(' · ')}
-                    </div>
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <button type="button" class="btn sm ghost" data-view-wsheet="${s.id}">View</button>
-                </div>
-              </div>
-            `).join('')}
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th>State</th>
+                  <th>Criteria Breakdown</th>
+                  <th>Total Score</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${list.map(s => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${esc(s.periods?.label || 'Weekly score')}</span></td>
+                    <td class="col-nowrap">${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
+                    <td><div class="cell-snippet">${crits.map(c => `${esc(c.label)}: ${s.criterion_scores?.[c.key] ?? '—'}`).join(' · ')}</div></td>
+                    <td class="col-nowrap"><span class="tag ok"><b>${s.manual_override ?? s.weighted_total}/100</b></span></td>
+                    <td class="col-actions"><button type="button" class="btn sm ghost" data-view-wsheet="${s.id}">View</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         ` : `<div class="empty"><div class="big">No scores yet</div><div class="hint">Your weekly scores appear here after admin review.</div></div>`}
       </div>
 
       <div class="card">
         <div class="card-head"><h3>Monthly</h3></div>
-        ${monthly && monthly.length ? monthly.map(m => `<div class="row"><div class="row-main"><div class="t">${esc(m.periods?.label || '')}</div><div class="s">Weekly average ${m.weekly_avg ?? '—'}</div></div><b>${Math.round(m.final_score ?? m.weekly_avg ?? 0)}%</b></div>`).join('')
-        : `<div class="empty" style="padding:20px"><div class="hint">Monthly rollup appears at month end.</div></div>`}
+        ${monthly && monthly.length ? `
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Month Period</th>
+                  <th>Weekly Average</th>
+                  <th class="col-num">Final Score</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${monthly.map(m => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${esc(m.periods?.label || '—')}</span></td>
+                    <td class="col-nowrap">${m.weekly_avg ?? '—'}%</td>
+                    <td class="col-num"><span class="tag ok"><b>${Math.round(m.final_score ?? m.weekly_avg ?? 0)}%</b></span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty" style="padding:20px"><div class="hint">Monthly rollup appears at month end.</div></div>`}
       </div>
       <p class="tiny muted">Private: no rankings, no other members' data.</p>`;
 
@@ -1484,39 +1686,49 @@
       const body = $('#lib-body', v);
       if (!body) return;
       body.innerHTML = pg.items.length ? `
-        <div id="lib-list" class="ds-list">
-          ${pg.items.map(i => {
-            const actions = [
-              { label: 'View details', icon: '📋', attrs: `data-view-lib="${i.id}"` },
-              { label: 'Open link ↗', icon: '↗', attrs: `onclick="window.open('${esc(i.url)}', '_blank')"` },
-              { divider: true },
-              { label: 'Report broken link', icon: '⚠️', isAlert: true, attrs: `data-broken="${i.id}"` },
-            ];
-            return `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">📄</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(i.title)}${i.broken_link ? ' <span class="tag alert">Broken</span>' : ''}</span>
-                      ${i.category ? `<span class="tag muted-tag">${esc(i.category)}</span>` : ''}
-                    </div>
-                    <div class="ds-list-sub">
-                      ${i.category ? esc(i.category) + ' · ' : ''}Added by ${esc(nameOf(i.profiles))}
-                    </div>
-                    ${i.description ? `<div class="ds-list-snippet">${esc(i.description)}</div>` : ''}
-                  </div>
-                </div>
-                <div class="ds-list-actions">
-                  <button type="button" class="btn sm ghost" data-view-lib="${i.id}">View</button>
-                  <a class="btn sm primary" href="${esc(i.url)}" target="_blank" rel="noopener">Open ↗</a>
-                  ${window.DS.renderActionMenu(actions)}
-                </div>
-              </div>
-            `;
-          }).join('')}
+        <div class="table-shell">
+          <div class="table-wrap">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Document</th>
+                  <th>Category</th>
+                  <th>Description</th>
+                  <th>Added By</th>
+                  <th>Status</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pg.items.map(i => {
+                  const actions = [
+                    { label: 'View details', icon: window.DS.icons.eye, attrs: `data-view-lib="${i.id}"` },
+                    { label: 'Open link ↗', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(i.url)}', '_blank')"` },
+                    { divider: true },
+                    { label: 'Report broken link', icon: window.DS.icons.ban, isAlert: true, attrs: `data-broken="${i.id}"` },
+                  ];
+                  return `
+                    <tr>
+                      <td><span class="cell-primary-wrap">${esc(i.title)}</span></td>
+                      <td class="col-nowrap">${i.category ? `<span class="tag muted-tag">${esc(i.category)}</span>` : '<span class="muted">—</span>'}</td>
+                      <td><div class="cell-snippet" title="${esc(i.description || '')}">${esc(i.description || '—')}</div></td>
+                      <td class="col-nowrap">${esc(nameOf(i.profiles))}</td>
+                      <td class="col-nowrap">${i.broken_link ? '<span class="tag alert">Broken</span>' : '<span class="tag ok">Available</span>'}</td>
+                      <td class="col-actions">
+                        <div class="cell-actions">
+                          <button type="button" class="btn sm ghost" data-view-lib="${i.id}">View</button>
+                          <a class="btn sm primary" href="${esc(i.url)}" target="_blank" rel="noopener">Open ↗</a>
+                          ${window.DS.renderActionMenu(actions)}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${pg.renderBar('lib')}
         </div>
-        ${pg.renderBar('lib')}
       ` : `<div class="empty"><div class="big">${(libQuery || libCat) ? 'No matching resources' : 'Nothing shared with you yet'}</div><div class="hint">${(libQuery || libCat) ? 'Try clearing the search or category filter.' : 'Library links granted to you or your units appear here.'}</div></div>`;
 
       $$('[data-view-lib]', body).forEach(b => b.addEventListener('click', () => {
@@ -1573,31 +1785,29 @@
 
       <div class="card"><div class="card-head"><h3>My leave requests</h3></div>
         ${list.length ? `
-          <div class="ds-list">
-            ${list.map(l => {
-              const actions = [
-                { label: 'View details', icon: '📋', attrs: `data-view-leave="${l.id}"` }
-              ];
-              return `
-                <div class="ds-list-card">
-                  <div class="ds-list-main">
-                    <div class="ds-list-icon">🌴</div>
-                    <div class="ds-list-content">
-                      <div class="ds-list-title-row">
-                        <span class="ds-list-title">${fmtD(l.start_date)} → ${fmtD(l.end_date)}</span>
-                        <span class="tag ${l.status === 'Approved' ? 'ok' : l.status === 'Declined' ? 'alert' : 'muted-tag'}">${l.status}</span>
-                      </div>
-                      <div class="ds-list-sub">Submitted ${fmtDT(l.created_at)}</div>
-                      ${l.reason ? `<div class="ds-list-snippet">${esc(l.reason)}</div>` : ''}
-                    </div>
-                  </div>
-                  <div class="ds-list-actions">
-                    <button type="button" class="btn sm" data-view-leave="${l.id}">View</button>
-                    ${window.DS.renderActionMenu(actions)}
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div class="table-wrap">
+            <table class="ds">
+              <thead>
+                <tr>
+                  <th>Date Range</th>
+                  <th>Reason</th>
+                  <th>Status</th>
+                  <th>Submitted</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${list.map(l => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${fmtD(l.start_date)} → ${fmtD(l.end_date)}</span></td>
+                    <td><div class="cell-snippet">${esc(l.reason || '—')}</div></td>
+                    <td class="col-nowrap"><span class="tag ${l.status === 'Approved' ? 'ok' : l.status === 'Declined' ? 'alert' : 'muted-tag'}">${esc(l.status)}</span></td>
+                    <td class="col-nowrap"><span class="cell-secondary">${fmtDT(l.created_at)}</span></td>
+                    <td class="col-actions"><button type="button" class="btn sm ghost" data-view-leave="${l.id}">View</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         ` : `<div class="empty" style="padding:20px"><div class="hint">No leave requests yet.</div></div>`}
       </div>`;
@@ -2831,21 +3041,25 @@
           <button type="button" class="btn sm ghost" id="pf-goto-units">Open Units &amp; OKRs</button>
         </div>
         ${units.length ? `
-          <div class="ds-list">
-            ${units.map(u => `
-              <div class="ds-list-card">
-                <div class="ds-list-main">
-                  <div class="ds-list-icon">🏢</div>
-                  <div class="ds-list-content">
-                    <div class="ds-list-title-row">
-                      <span class="ds-list-title">${esc(u.units?.name || 'Unit')}</span>
-                      <span class="tag brand">${esc(u.positions?.title || 'Member')}</span>
-                    </div>
-                    ${u.units?.description ? `<div class="ds-list-sub">${esc(u.units.description)}</div>` : ''}
-                  </div>
-                </div>
-              </div>
-            `).join('')}
+          <div class="table-wrap">
+            <table class="ds ds-compact">
+              <thead>
+                <tr>
+                  <th>Unit</th>
+                  <th>Operational Scope</th>
+                  <th>Assigned Role</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${units.map(u => `
+                  <tr>
+                    <td class="col-nowrap"><span class="cell-primary">${esc(u.units?.name || 'Unit')}</span></td>
+                    <td><div class="cell-snippet">${esc(u.units?.description || '—')}</div></td>
+                    <td class="col-nowrap"><span class="tag brand">${esc(u.positions?.title || 'Member')}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         ` : `<div class="empty" style="padding:20px"><div class="hint" style="margin:0">You are not assigned to a unit yet.</div></div>`}
       </div>
