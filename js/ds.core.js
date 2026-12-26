@@ -51,11 +51,18 @@
   window.DS.signOut = (...args) => signOut(...args);
 
   // meetings table carries both a legacy shape (meeting_date + time columns)
-  // and a PRD shape (starts_at / ends_at). This normalises to one object.
+  // and a PRD shape (starts_at / ends_at). This normalises to one object and
+  // computes deterministic start/end timestamps & live/ended lifecycle phase.
   function normaliseMeeting(m) {
     if (!m) return null;
-    const startsAt = m.starts_at || (m.meeting_date && m.start_time ? `${m.meeting_date}T${String(m.start_time).slice(0, 5)}` : null);
-    const endsAt = m.ends_at || (m.meeting_date && m.end_time ? `${m.meeting_date}T${String(m.end_time).slice(0, 5)}` : null);
+    const startsAt = m.starts_at || (m.meeting_date && m.start_time ? `${m.meeting_date}T${String(m.start_time).slice(0, 5)}` : (m.meeting_date ? `${m.meeting_date}T09:00` : null));
+    let endsAt = m.ends_at || (m.meeting_date && m.end_time ? `${m.meeting_date}T${String(m.end_time).slice(0, 5)}` : null);
+    if (!endsAt && startsAt) {
+      const sDate = new Date(startsAt);
+      if (!Number.isNaN(sDate.getTime())) {
+        endsAt = new Date(sDate.getTime() + 60 * 60 * 1000).toISOString();
+      }
+    }
     return {
       ...m,
       starts_at: startsAt,
@@ -67,6 +74,318 @@
     };
   }
   window.DS.meeting = normaliseMeeting;
+
+  const toHHMM = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
+  window.DS.nowHHMM = () => toHHMM(new Date().toISOString());
+
+  window.DS.meetingPhase = function (raw) {
+    const m = normaliseMeeting(raw);
+    if (!m || !m.starts_at) {
+      return { phase: 'upcoming', startMs: 0, endMs: 0, schedStartHHMM: '09:00', schedEndHHMM: '10:00' };
+    }
+    const startMs = new Date(m.starts_at).getTime();
+    const rawEndMs = m.ends_at ? new Date(m.ends_at).getTime() : (startMs + 60 * 60 * 1000);
+    const endMs = rawEndMs > startMs ? rawEndMs : (startMs + 60 * 60 * 1000);
+    const now = Date.now();
+    let phase = 'upcoming';
+    if (now >= startMs && now <= endMs) phase = 'live';
+    else if (now > endMs) phase = 'ended';
+    return {
+      phase,
+      startMs,
+      endMs,
+      schedStartHHMM: toHHMM(m.starts_at) || '09:00',
+      schedEndHHMM: toHHMM(new Date(endMs).toISOString()) || '10:00',
+      durationMin: Math.max(15, Math.round((endMs - startMs) / 60000)),
+    };
+  };
+
+  window.DS.calcClockStats = function (clockIn, clockOut, schedStartHHMM) {
+    const parseMin = (hhmm) => {
+      const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return null;
+      return Number(m[1]) * 60 + Number(m[2]);
+    };
+    const inM = parseMin(clockIn);
+    const outM = parseMin(clockOut);
+    const schedM = parseMin(schedStartHHMM);
+    let durationMin = null;
+    if (inM != null && outM != null) {
+      durationMin = outM >= inM ? (outM - inM) : (outM + 1440 - inM);
+    }
+    let punctuality = '';
+    let isLateEntry = false;
+    if (inM != null && schedM != null) {
+      const diff = inM - schedM;
+      if (diff <= 2) punctuality = diff < -2 ? `Entered ${Math.abs(diff)}m early` : 'On time';
+      else { punctuality = `Entered ${diff}m after start`; isLateEntry = true; }
+    }
+    const durText = durationMin != null
+      ? (durationMin >= 60 ? `${Math.floor(durationMin / 60)}h ${durationMin % 60}m` : `${durationMin}m`)
+      : '';
+    return { durationMin, durText, punctuality, isLateEntry };
+  };
+
+  // Serialize & parse post-meeting attendance report (clock_in, clock_out, stayed_till_close, understanding, contribution, feedback)
+  window.DS.formatMeetingReportNote = function (d = {}) {
+    if (!d.attended) {
+      return `[ABSENT]\nReason: ${(d.absence_reason || d.feedback || 'Could not attend').trim()}`;
+    }
+    const lines = [
+      `[ATTENDANCE] In: ${d.clock_in || '—'} | Out: ${d.clock_out || '—'} | Stayed till close: ${d.stayed_till_close === false ? 'No (Left early)' : 'Yes'}`,
+      `Understanding: ${(d.understanding || '').trim() || '—'}`,
+      `Contribution: ${(d.contribution || '').trim() || '—'}`,
+    ];
+    if (d.feedback && d.feedback.trim()) {
+      lines.push(`Feedback: ${d.feedback.trim()}`);
+    }
+    return lines.join('\n');
+  };
+
+  window.DS.parseMeetingReport = function (row) {
+    if (!row) return null;
+    const rawNote = String(row.note || row.notes || '').trim();
+    const attended = row.attended !== undefined ? Boolean(row.attended) : (row.present !== undefined ? Boolean(row.present) : !rawNote.startsWith('[ABSENT]'));
+
+    let clock_in = row.clock_in || '';
+    let clock_out = row.clock_out || '';
+    let stayed_till_close = row.stayed_till_close !== undefined && row.stayed_till_close !== null ? Boolean(row.stayed_till_close) : true;
+    let understanding = row.understanding || '';
+    let contribution = row.contribution || '';
+    let feedback = row.feedback || '';
+    let absence_reason = row.absence_reason || '';
+
+    if (rawNote) {
+      const attMatch = rawNote.match(/\[ATTENDANCE\]\s*In:\s*([^|\n]+)\|\s*Out:\s*([^|\n]+)\|\s*Stayed till close:\s*([^\n]+)/i);
+      if (attMatch) {
+        if (!clock_in && attMatch[1].trim() !== '—') clock_in = attMatch[1].trim();
+        if (!clock_out && attMatch[2].trim() !== '—') clock_out = attMatch[2].trim();
+        if (row.stayed_till_close === undefined || row.stayed_till_close === null) {
+          stayed_till_close = !/no|early/i.test(attMatch[3]);
+        }
+      }
+      const undMatch = rawNote.match(/Understanding:\s*([\s\S]*?)(?=\nContribution:|\nFeedback:|$)/i);
+      if (undMatch && !understanding) understanding = undMatch[1].trim();
+
+      const conMatch = rawNote.match(/Contribution:\s*([\s\S]*?)(?=\nFeedback:|·\s*Feedback:|$)/i);
+      if (conMatch && !contribution) contribution = conMatch[1].trim();
+
+      const fbMatch = rawNote.match(/(?:\n|·\s*)Feedback:\s*([\s\S]*?)$/i);
+      if (fbMatch && !feedback) feedback = fbMatch[1].trim();
+
+      const absMatch = rawNote.match(/\[ABSENT\]\s*\n?Reason:\s*([\s\S]*?)$/i);
+      if (absMatch && !absence_reason) absence_reason = absMatch[1].trim();
+
+      if (!understanding && !contribution && !absence_reason && !attMatch) {
+        understanding = rawNote;
+      }
+    }
+
+    const hasSubmittedReport = Boolean(
+      rawNote || understanding || contribution || absence_reason || clock_in || clock_out
+    );
+
+    return {
+      ...row,
+      attended,
+      clock_in,
+      clock_out,
+      stayed_till_close,
+      understanding: understanding === '—' ? '' : understanding,
+      contribution: contribution === '—' ? '' : contribution,
+      feedback: feedback === '—' ? '' : feedback,
+      absence_reason,
+      hasSubmittedReport,
+      rawNote,
+    };
+  };
+
+  window.DS.saveMeetingAttendanceReport = async function (meetingId, payload) {
+    const uid = payload.user_id || S.user?.id;
+    const noteText = window.DS.formatMeetingReportNote(payload);
+    let savedToAttendance = false;
+    let savedToParticipants = false;
+    let lastError = null;
+
+    // 1. Try meeting_attendance with full v15 structured columns
+    const extRow = {
+      meeting_id: meetingId,
+      user_id: uid,
+      attended: Boolean(payload.attended),
+      note: noteText,
+      clock_in: payload.clock_in || null,
+      clock_out: payload.clock_out || null,
+      stayed_till_close: payload.attended ? Boolean(payload.stayed_till_close !== false) : false,
+      understanding: payload.understanding || null,
+      contribution: payload.contribution || null,
+      feedback: payload.feedback || null,
+      absence_reason: payload.absence_reason || null,
+      submitted_at: new Date().toISOString(),
+    };
+    const r1 = await sb.from('meeting_attendance').upsert(extRow, { onConflict: 'meeting_id,user_id' }).select('id');
+    if (!r1.error && r1.data && r1.data.length) {
+      savedToAttendance = true;
+    } else {
+      // 2. Fallback to base meeting_attendance columns if v15 columns not yet migrated
+      const baseRow = {
+        meeting_id: meetingId,
+        user_id: uid,
+        attended: Boolean(payload.attended),
+        note: noteText,
+      };
+      const r2 = await sb.from('meeting_attendance').upsert(baseRow, { onConflict: 'meeting_id,user_id' }).select('id');
+      if (!r2.error && r2.data && r2.data.length) {
+        savedToAttendance = true;
+      } else {
+        lastError = r2.error || r1.error;
+      }
+    }
+
+    // 3. Also sync meeting_participants (has authenticated write RLS on v4+ schemas)
+    try {
+      const partRow = {
+        meeting_id: meetingId,
+        user_id: uid,
+        present: Boolean(payload.attended),
+        present_pct: payload.attended ? 100 : 0,
+        stayed_till_close: payload.attended ? Boolean(payload.stayed_till_close !== false) : false,
+        stayed_pct: payload.attended ? (payload.stayed_till_close === false ? 60 : 100) : 0,
+        notes: noteText,
+      };
+      const r3 = await sb.from('meeting_participants').upsert(partRow, { onConflict: 'meeting_id,user_id' }).select('id');
+      if (!r3.error && r3.data && r3.data.length) {
+        savedToParticipants = true;
+      }
+    } catch {}
+
+    if (!savedToAttendance && !savedToParticipants) {
+      throw new Error(lastError?.message || 'Could not save meeting attendance report. Ask an admin to run schema.v15.smooth-team-ops.sql.');
+    }
+    return { savedToAttendance, savedToParticipants };
+  };
+
+  window.DS.loadMergedMeetingReports = async function (meetingIds = null) {
+    let q1 = sb.from('meeting_attendance').select('*');
+    let q2 = sb.from('meeting_participants').select('*');
+    if (Array.isArray(meetingIds) && meetingIds.length) {
+      q1 = q1.in('meeting_id', meetingIds);
+      q2 = q2.in('meeting_id', meetingIds);
+    }
+    const [attRes, partRes] = await Promise.all([
+      q1,
+      q2.then(r => r, () => ({ data: [] })),
+    ]);
+    const map = new Map();
+    for (const p of (partRes.data || [])) {
+      const key = `${p.meeting_id}:${p.user_id}`;
+      map.set(key, window.DS.parseMeetingReport({
+        id: p.id,
+        source: 'meeting_participants',
+        meeting_id: p.meeting_id,
+        user_id: p.user_id,
+        attended: p.present,
+        stayed_till_close: p.stayed_till_close,
+        note: p.notes,
+        created_at: p.created_at,
+        scored: Boolean(p.scored_by),
+        score: p.overall_pct || null,
+      }));
+    }
+    for (const a of (attRes.data || [])) {
+      const key = `${a.meeting_id}:${a.user_id}`;
+      const prev = map.get(key);
+      const parsedA = window.DS.parseMeetingReport({ ...a, source: 'meeting_attendance' });
+      if (prev && !parsedA.hasSubmittedReport && prev.hasSubmittedReport) {
+        map.set(key, {
+          ...prev,
+          id: a.id,
+          attendance_id: a.id,
+          participant_id: prev.id,
+          scored: a.scored || prev.scored,
+          score: a.score ?? prev.score,
+          review_note: a.review_note || null,
+        });
+      } else {
+        map.set(key, {
+          ...parsedA,
+          attendance_id: a.id,
+          participant_id: prev?.id || null,
+        });
+      }
+    }
+    return [...map.values()];
+  };
+
+  // Automatic ISO week & month period helper + DB provisioner
+  window.DS.currentPeriodBounds = function () {
+    const todayStr = todayLagos();
+    const [Y, M, D] = todayStr.split('-').map(Number);
+    const utc = new Date(Date.UTC(Y, M - 1, D));
+    const dayNum = (utc.getUTCDay() + 6) % 7; // 0 = Mon .. 6 = Sun
+    const mon = new Date(utc);
+    mon.setUTCDate(utc.getUTCDate() - dayNum);
+    const sun = new Date(mon);
+    sun.setUTCDate(mon.getUTCDate() + 6);
+
+    const thu = new Date(mon);
+    thu.setUTCDate(mon.getUTCDate() + 3);
+    const firstThu = new Date(Date.UTC(thu.getUTCFullYear(), 0, 4));
+    const wk = 1 + Math.round(((thu - firstThu) / 86400000 - 3 + ((firstThu.getUTCDay() + 6) % 7)) / 7);
+    const weekLabel = `${thu.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+    const fmtIsoDate = (dt) => dt.toISOString().slice(0, 10);
+
+    const monthLabel = `${Y}-${String(M).padStart(2, '0')}`;
+    const monthStart = `${monthLabel}-01`;
+    const lastDay = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+    const monthEnd = `${monthLabel}-${String(lastDay).padStart(2, '0')}`;
+
+    return {
+      weekLabel,
+      weekStart: fmtIsoDate(mon),
+      weekEnd: fmtIsoDate(sun),
+      monthLabel,
+      monthStart,
+      monthEnd,
+    };
+  };
+
+  window.DS.ensureActivePeriods = async function () {
+    const b = window.DS.currentPeriodBounds();
+    try { await sb.rpc('ensure_current_periods'); } catch {}
+
+    let [{ data: wk }, { data: mo }] = await Promise.all([
+      sb.from('periods').select('*').eq('type', 'weekly').eq('label', b.weekLabel).maybeSingle(),
+      sb.from('periods').select('*').eq('type', 'monthly').eq('label', b.monthLabel).maybeSingle(),
+    ]);
+
+    if (isAdminProfile()) {
+      if (!wk) {
+        const { data: createdWk } = await sb.from('periods').upsert({
+          type: 'weekly', label: b.weekLabel, start_date: b.weekStart, end_date: b.weekEnd, locked: false,
+        }, { onConflict: 'type,label' }).select('*').maybeSingle();
+        if (createdWk) wk = createdWk;
+      }
+      if (!mo) {
+        const { data: createdMo } = await sb.from('periods').upsert({
+          type: 'monthly', label: b.monthLabel, start_date: b.monthStart, end_date: b.monthEnd, locked: false,
+        }, { onConflict: 'type,label' }).select('*').maybeSingle();
+        if (createdMo) mo = createdMo;
+      }
+    }
+
+    if (!wk) {
+      const { data: latestOpenWk } = await sb.from('periods').select('*').eq('type', 'weekly').eq('locked', false).order('start_date', { ascending: false }).limit(1).maybeSingle();
+      wk = latestOpenWk || null;
+    }
+
+    return { ...b, weeklyPeriod: wk, monthlyPeriod: mo };
+  };
 
   window.DS.nameOf = (p) => (p && (p.full_name || p.email)) || 'Unknown';
   window.DS.lateBy = function (minutes) {
@@ -680,35 +999,35 @@
   // ── nav definitions ──
   const NAV = {
     member: [
-      { group: 'Work' },
-      { id: 'dashboard', label: 'Dashboard', icon: 'home' },
-      { id: 'report', label: 'Daily report', icon: 'report' },
-      { id: 'tasks', label: 'My tasks', icon: 'tasks' },
+      { group: 'Daily Focus' },
+      { id: 'dashboard', label: 'My Day (Home)', icon: 'home' },
+      { id: 'report', label: 'Daily report', icon: 'report', badge: 'reportDue' },
+      { id: 'meetings', label: 'Meetings & attendance', icon: 'meeting', badge: 'meetingDue' },
+      { id: 'tasks', label: 'My tasks', icon: 'tasks', badge: 'openTasks', badgeClass: 'subtle' },
+      { id: 'ideas', label: 'Weekly idea & problem', icon: 'bulb' },
+      { group: 'Team & Growth' },
+      { id: 'channels', label: 'Team chat', icon: 'chat' },
       { id: 'units', label: 'My units & OKRs', icon: 'units' },
-      { id: 'meetings', label: 'Meetings', icon: 'meeting' },
-      { id: 'ideas', label: 'Idea & problem', icon: 'bulb' },
-      { group: 'You' },
       { id: 'scores', label: 'My score sheet', icon: 'score' },
       { id: 'library', label: 'Library', icon: 'library' },
       { id: 'leave', label: 'Leave', icon: 'leave' },
-      { id: 'channels', label: 'Channels', icon: 'chat' },
     ],
     admin: [
       { group: 'Overview' },
       { id: 'dashboard', label: 'Dashboard', icon: 'home' },
       { id: 'review', label: 'Review queue', icon: 'inbox', badge: 'reviewCount' },
-      { group: 'Manage' },
+      { group: 'Manage Team' },
       { id: 'users', label: 'Users', icon: 'users' },
       { id: 'units', label: 'Units & roles', icon: 'units' },
+      { id: 'meetings', label: 'Meetings & attendance', icon: 'meeting' },
       { id: 'tasks', label: 'Tasks & OKRs', icon: 'target' },
-      { id: 'meetings', label: 'Meetings', icon: 'meeting' },
       { id: 'ideas', label: 'Ideas & problems', icon: 'bulb' },
       { group: 'Performance' },
       { id: 'scores', label: 'Scores & periods', icon: 'chart' },
       { id: 'calendar', label: 'Calendar & leave', icon: 'calendar' },
       { group: 'Shared' },
+      { id: 'channels', label: 'Team chat', icon: 'chat' },
       { id: 'library', label: 'Library admin', icon: 'folder' },
-      { id: 'channels', label: 'Channels', icon: 'chat' },
     ],
   };
   window.DS.NAV = NAV;
@@ -745,7 +1064,7 @@
     const items = isAdmin() ? NAV.admin : NAV.member;
     const navHtml = items.map(it => it.group
       ? `<div class="nav-group-label">${it.group}</div>`
-      : `<button class="nav-btn ${S.route === it.id ? 'active' : ''}" data-route="${it.id}" type="button" aria-current="${S.route === it.id ? 'page' : 'false'}">${window.DS.icons[it.icon]}<span>${it.label}</span>${it.badge ? `<span class="nav-badge hidden" id="nav-${it.badge}"></span>` : ''}</button>`
+      : `<button class="nav-btn ${S.route === it.id ? 'active' : ''}" data-route="${it.id}" type="button" aria-current="${S.route === it.id ? 'page' : 'false'}">${window.DS.icons[it.icon]}<span>${it.label}</span>${it.badge ? `<span class="nav-badge ${it.badgeClass || ''} hidden" data-nav-badge="${it.badge}" id="nav-${it.badge}"></span>` : ''}</button>`
     ).join('');
 
     if (nav) {
@@ -802,11 +1121,11 @@
       drawerLogout.addEventListener('click', () => { closeDrawer(); signOut(); });
     }
 
-    // mobile tabbar (member core actions)
+    // mobile tabbar (5 most-used daily destinations)
     const tb = $('#ds-tabbar');
     const tabs = isAdmin()
-      ? [['dashboard','home','Home'],['review','inbox','Review'],['scores','chart','Scores'],['users','users','Users'],['channels','chat','Chat']]
-      : [['dashboard','home','Home'],['report','report','Report'],['tasks','tasks','Tasks'],['scores','score','Scores'],['channels','chat','Chat']];
+      ? [['dashboard','home','Home'],['review','inbox','Review'],['meetings','meeting','Meetings'],['users','users','Users'],['channels','chat','Chat']]
+      : [['dashboard','home','Home'],['report','report','Report'],['meetings','meeting','Meetings'],['tasks','tasks','Tasks'],['channels','chat','Chat']];
     tb.innerHTML = tabs.map(([id, ic, lb]) =>
       `<button class="tb ${S.route === id ? 'active' : ''}" data-route="${id}" type="button" aria-label="${lb}">${window.DS.icons[ic]}<span>${lb}</span></button>`).join('');
     $$('.tb', tb).forEach(b => b.addEventListener('click', () => navigate(b.dataset.route)));
@@ -841,9 +1160,22 @@
 
   // ── router ──
   const ROUTES = {}; // id -> {title, sub, render}
+  const ROUTE_ALIASES = {
+    reports: 'report',
+    standup: 'report',
+    task: 'tasks',
+    meeting: 'meetings',
+    idea: 'ideas',
+    feedback: 'ideas',
+    score: 'scores',
+    unit: 'units',
+    user: 'users',
+    chat: 'channels',
+  };
   window.DS.registerRoute = (id, def) => { ROUTES[id] = def; };
 
-  async function navigate(id) {
+  async function navigate(rawId) {
+    const id = ROUTE_ALIASES[rawId] || rawId || 'dashboard';
     if (id !== 'channels') {
       document.body.classList.remove('chat-room-open');
       try { window.DS.cleanupChannelsRealtime?.(); } catch {}
@@ -856,6 +1188,31 @@
     const action = def.action;
     $('#page-action').innerHTML = action ? (typeof action === 'function' ? action() : action) : '';
     renderNav();
+
+    // Role preview banner when an Admin switches to Member mode
+    let roleBanner = $('#ds-role-preview-banner');
+    if (isAdminProfile() && S.role === 'Member' && id !== 'channels') {
+      if (!roleBanner) {
+        roleBanner = document.createElement('div');
+        roleBanner.id = 'ds-role-preview-banner';
+        roleBanner.className = 'role-mode-notice';
+        const mainNarrow = $('#ds-main-narrow');
+        const viewEl = $('#ds-view');
+        if (mainNarrow && viewEl) mainNarrow.insertBefore(roleBanner, viewEl);
+      }
+      roleBanner.innerHTML = `
+        <span>Viewing workspace in <b>Member mode</b> — you are seeing what team members see.</span>
+        <button type="button" class="btn sm primary" id="return-admin-mode-btn">Switch back to Admin</button>
+      `;
+      roleBanner.classList.remove('hidden');
+      $('#return-admin-mode-btn')?.addEventListener('click', () => {
+        S.role = 'Admin';
+        navigate(S.route);
+      });
+    } else if (roleBanner) {
+      roleBanner.classList.add('hidden');
+    }
+
     const view = $('#ds-view');
     view.innerHTML = `<div class="loading">Loading…</div>`;
     try {
@@ -866,6 +1223,7 @@
       view.innerHTML = `<div class="empty"><div class="big">Something went wrong</div><div class="hint">${esc(e.message || e)}</div><button class="btn sm" style="margin-top:12px" onclick="DS.navigate('${id}')">Retry</button></div>`;
     }
     loadReviewBadge();
+    loadMemberBadges();
     window.scrollTo({ top: 0 });
   }
   window.DS.navigate = navigate;
@@ -1181,22 +1539,72 @@
   }
   window.DS.loadNotifBadge = loadNotifBadge;
 
-  // pending-review count for the admin sidebar badge
+  function setNavBadgeVal(key, text, isHidden) {
+    $$(`[data-nav-badge="${key}"]`).forEach(el => {
+      el.textContent = text || '';
+      el.classList.toggle('hidden', Boolean(isHidden));
+    });
+  }
+
+  // pending-review count for the admin sidebar badge (includes daily reports, ideas/problems, AND post-meeting attendance reports!)
   async function loadReviewBadge() {
-    const b = $('#nav-reviewCount');
-    if (!b) return;
-    if (!isAdmin()) { b.classList.add('hidden'); b.textContent = ''; return; }
+    if (!isAdmin()) { setNavBadgeVal('reviewCount', '', true); return; }
     try {
-      const [{ count: dr }, { count: fb }] = await Promise.all([
+      const [{ count: dr }, { count: fb }, mergedMtg] = await Promise.all([
         sb.from('daily_reports').select('id', { count: 'exact', head: true }).eq('status', 'Submitted'),
         sb.from('weekly_feedback').select('id', { count: 'exact', head: true }).in('status', ['Submitted', 'Open']),
+        window.DS.loadMergedMeetingReports(),
       ]);
-      const n = (dr || 0) + (fb || 0);
-      b.textContent = n || '';
-      b.classList.toggle('hidden', !n);
-    } catch (e) { b.classList.add('hidden'); }
+      const mtgPending = (mergedMtg || []).filter(m => m.hasSubmittedReport && !m.scored).length;
+      const n = (dr || 0) + (fb || 0) + mtgPending;
+      setNavBadgeVal('reviewCount', String(n), !n);
+    } catch (e) { setNavBadgeVal('reviewCount', '', true); }
   }
   window.DS.loadReviewBadge = loadReviewBadge;
+
+  // Live action badges for Team Members (Daily report due, Post-meeting report needed, Open tasks)
+  async function loadMemberBadges() {
+    if (!S.user || isAdmin()) return;
+    try {
+      const date = todayLagos();
+      const [repRes, unitsRes, mtgRes, mergedAtt] = await Promise.all([
+        sb.from('daily_reports').select('id,status').eq('user_id', S.user.id).eq('report_date', date).maybeSingle(),
+        sb.from('unit_members').select('unit_id').eq('user_id', S.user.id),
+        sb.from('meetings').select('id,starts_at,ends_at,meeting_date,start_time,end_time,unit_id').order('starts_at', { ascending: false }).limit(25),
+        window.DS.loadMergedMeetingReports(),
+      ]);
+
+      // 1. Daily report due badge
+      const needsRep = !repRes.data || repRes.data.status === 'Rejected';
+      setNavBadgeVal('reportDue', repRes.data?.status === 'Rejected' ? 'Fix' : 'Due', !needsRep);
+
+      // 2. Meetings needing attendance report or live right now
+      const myUnitSet = new Set((unitsRes.data || []).map(u => u.unit_id));
+      const myAttSet = new Set((mergedAtt || []).filter(a => a.user_id === S.user.id && a.hasSubmittedReport).map(a => a.meeting_id));
+      const recentCutoff = Date.now() - 14 * 86400000; // last 14 days
+      const actionMeetings = (mtgRes.data || []).filter(m => {
+        if (m.unit_id && !myUnitSet.has(m.unit_id)) return false;
+        const ph = window.DS.meetingPhase(m);
+        if (ph.phase === 'live') return true;
+        if (ph.phase === 'ended' && ph.endMs >= recentCutoff && !myAttSet.has(m.id)) return true;
+        return false;
+      });
+      setNavBadgeVal('meetingDue', String(actionMeetings.length), !actionMeetings.length);
+
+      // 3. Open tasks count (direct + unit tasks)
+      const [taRes, directTasksRes] = await Promise.all([
+        sb.from('task_assignees').select('task_id').eq('user_id', S.user.id),
+        sb.from('tasks').select('id,status,assignee_id,unit_id'),
+      ]);
+      const taSet = new Set((taRes.data || []).map(x => x.task_id));
+      const openTasks = (directTasksRes.data || []).filter(t =>
+        String(t.status || '').toLowerCase() !== 'done' &&
+        (t.assignee_id === S.user.id || taSet.has(t.id) || (t.unit_id && myUnitSet.has(t.unit_id)))
+      );
+      setNavBadgeVal('openTasks', String(openTasks.length), !openTasks.length);
+    } catch {}
+  }
+  window.DS.loadMemberBadges = loadMemberBadges;
 
   // register shared routes
   window.DS.registerRoute('notifications', { title: 'Notifications', sub: 'Score, report, leave, meeting and announcement updates', render: window.renderNotifications || (async (v) => { v.innerHTML = '<div class="loading">Loading…</div>'; if (window.renderNotifications) await window.renderNotifications(v); }) });

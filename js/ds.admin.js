@@ -231,17 +231,22 @@
      ============================================================ */
   window.renderAdminDashboard = async function (v) {
     const date = todayLagos();
-    const [people, units] = await Promise.all([loadPeople(), loadUnits()]);
+    const [people, units, periodInfo] = await Promise.all([
+      loadPeople(),
+      loadUnits(),
+      window.DS.ensureActivePeriods(),
+    ]);
     const active = people.filter(p => p.active !== false);
-    const [pending, todayReports, tasks, meetings, fb, blockers, scores, umRes] = await Promise.all([
+    const [pending, todayReports, tasks, meetings, fb, blockers, scores, umRes, mergedAtt] = await Promise.all([
       sb.from('daily_reports').select('id', { count: 'exact', head: true }).in('status', ['Submitted']),
       sb.from('daily_reports').select('id,user_id,status,is_late,missed_report').eq('report_date', date),
       sb.from('tasks').select('id,title,status,due_date,assignee_id'),
-      sb.from('meetings').select('id,title,starts_at,meeting_date,start_time,unit_id').gte('starts_at', new Date().toISOString()).order('starts_at').limit(5),
+      sb.from('meetings').select('id,title,starts_at,ends_at,meeting_date,start_time,end_time,unit_id').order('starts_at', { ascending: false }).limit(12),
       sb.from('weekly_feedback').select('id,status,type').in('status', ['Submitted', 'Open']),
       sb.from('daily_reports').select('id,user_id,blockers').eq('report_date', date).not('blockers', 'is', null),
       sb.from('weekly_scores').select('user_id,weighted_total,manual_override,period_id,scored_at,periods:period_id(label,locked)').order('scored_at', { ascending: false }).limit(60),
       sb.from('unit_members').select('user_id,unit_id'),
+      window.DS.loadMergedMeetingReports(),
     ]);
 
     const unitMap = Object.fromEntries(units.map(u => [u.id, u.name]));
@@ -251,39 +256,66 @@
     const submittedToday = (todayReports.data || []).length;
     const missedToday = (todayReports.data || []).filter(r => r.missed_report).length;
     const openBlockers = (blockers.data || []).filter(b => b.blockers && b.blockers.trim());
+    const pendingMeetingReports = (mergedAtt || []).filter(a => a.hasSubmittedReport && !a.scored);
+    const totalPendingReviews = (pending.count || 0) + (fb.data || []).length + pendingMeetingReports.length;
 
     const latest = {};
     for (const s of (scores.data || [])) {
       if (!latest[s.user_id]) latest[s.user_id] = s;
     }
 
+    const lagosHour = Number(new Date().toLocaleString('en-US', { timeZone: 'Africa/Lagos', hour: 'numeric', hour12: false }));
+    const greetWord = lagosHour < 12 ? 'Good morning' : lagosHour < 17 ? 'Good afternoon' : 'Good evening';
+    const firstName = String(S.profile?.full_name || S.user?.email || 'Admin').trim().split(/\s+/)[0];
+
     v.innerHTML = `
+      <div class="welcome-hero">
+        <div style="min-width:0;flex:1">
+          <div class="welcome-hero-title">${esc(greetWord)}, ${esc(firstName)}</div>
+          <div class="welcome-hero-sub">Startup operations command center for <b>${fmtD(date)}</b> · Active cycle <b>${esc(periodInfo.weekLabel)}</b></div>
+          <div class="welcome-hero-pills">
+            <span class="tag brand">${active.length} active members</span>
+            <span class="tag">${units.length} units</span>
+            <span class="tag">${submittedToday}/${active.length} reports today</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn accent sm" data-go="meetings">+ Schedule meeting</button>
+          <button type="button" class="btn sm" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.24);color:#fff" data-go="tasks">+ Assign task</button>
+          <button type="button" class="btn sm" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.24);color:#fff" data-go="users">+ Add user</button>
+        </div>
+      </div>
+
       <div class="stat-grid">
-        <div class="stat ${(pending.count || 0) ? 'accent' : ''}"><div class="num">${pending.count || 0}</div><div class="cap">Waiting for review</div></div>
-        <div class="stat ok"><div class="num">${submittedToday}<span class="muted" style="font-size:16px">/${active.length}</span></div><div class="cap">Reports today</div></div>
-        <div class="stat ${missedToday ? 'alert' : ''}"><div class="num ${missedToday ? 'alert-text' : ''}">${missedToday}</div><div class="cap">Missed today (0)</div></div>
-        <div class="stat ${overdue.length ? 'alert' : ''}"><div class="num ${overdue.length ? 'alert-text' : ''}">${overdue.length}</div><div class="cap">Overdue tasks</div></div>
+        <div class="stat ${totalPendingReviews ? 'accent' : ''}"><div class="num">${totalPendingReviews}</div><div class="cap">Waiting for review</div></div>
+        <div class="stat ok"><div class="num">${submittedToday}<span class="muted" style="font-size:18px">/${active.length}</span></div><div class="cap">Daily reports today</div></div>
+        <div class="stat ${pendingMeetingReports.length ? 'accent' : ''}"><div class="num">${pendingMeetingReports.length}</div><div class="cap">Meeting reports to score</div></div>
+        <div class="stat ${overdue.length || missedToday ? 'alert' : ''}"><div class="num ${(overdue.length || missedToday) ? 'alert-text' : ''}">${overdue.length}</div><div class="cap">Overdue tasks</div></div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
             <h3>Needs your attention</h3>
-            <p class="small muted" style="margin-top:2px">Actionable items across daily reports, blockers, ideas, and deliverables</p>
+            <p class="small muted" style="margin-top:2px">Actionable items across daily reports, post-meeting attendance reports, ideas, and tasks</p>
           </div>
           <button class="btn accent sm" data-go="review">Open review queue</button>
         </div>
         <div class="row-list">
           <div class="row">
-            <div class="row-main"><div class="t">${pending.count || 0} daily reports waiting</div><div class="s">Approve with a score, or reject and ask for a resubmission.</div></div>
+            <div class="row-main"><div class="t">${pending.count || 0} daily standup reports waiting</div><div class="s">Approve with a score, or reject and ask for a resubmission.</div></div>
             <button class="btn sm" data-go="review">Review</button>
           </div>
           <div class="row">
-            <div class="row-main"><div class="t">${openBlockers.length} open blockers today</div><div class="s">Members flagged something preventing progress today.</div></div>
+            <div class="row-main"><div class="t">${pendingMeetingReports.length} post-meeting attendance &amp; understanding reports</div><div class="s">Check clock-in/out times, what members understood, and score their participation.</div></div>
+            <button class="btn sm" data-go="review">Inspect &amp; score</button>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="t">${openBlockers.length} open blockers flagged today</div><div class="s">Members flagged something preventing progress today.</div></div>
             <span class="tag ${openBlockers.length ? 'alert' : 'muted-tag'}">${openBlockers.length} flagged</span>
           </div>
           <div class="row">
-            <div class="row-main"><div class="t">${(fb.data || []).length} ideas and problems awaiting a decision</div><div class="s">Approve, mark in progress, or reject with a clear reason.</div></div>
+            <div class="row-main"><div class="t">${(fb.data || []).length} weekly ideas and problems awaiting decision</div><div class="s">Approve, mark in progress, or reject with a clear reason.</div></div>
             <button class="btn sm" data-go="ideas">Decide</button>
           </div>
           <div class="row">
@@ -410,15 +442,14 @@
   window.renderReviewQueue = async function (v) {
     const people = await loadPeople();
     const pmap = Object.fromEntries(people.map(p => [p.id, p]));
-    const [{ data: reports }, { data: feedback }, { data: att }] = await Promise.all([
+    const [{ data: reports }, { data: feedback }, mergedAtt, { data: meetings }] = await Promise.all([
       sb.from('daily_reports').select('*').in('status', ['Submitted']).order('submitted_at', { ascending: true }),
       sb.from('weekly_feedback').select('*').in('status', ['Submitted', 'Open']).order('created_at', { ascending: true }),
-      sb.from('meeting_attendance').select('*').order('id', { ascending: true }),
+      window.DS.loadMergedMeetingReports(),
+      sb.from('meetings').select('id,title,starts_at,ends_at,meeting_date,start_time,end_time'),
     ]);
 
-    const { data: meetings } = await sb.from('meetings').select('id,title');
     const mmap = Object.fromEntries((meetings || []).map(m => [m.id, m]));
-    const reviewedAtt = new Set((att || []).filter(a => a.scored).map(a => a.meeting_id + ':' + a.user_id));
 
     const items = [];
     for (const r of (reports || [])) {
@@ -427,10 +458,27 @@
     for (const f of (feedback || [])) {
       items.push({ kind: 'feedback', kindLabel: f.type === 'idea' ? 'Idea' : 'Problem', id: f.id, ts: f.created_at, who: pmap[f.user_id], late: false, title: f.title || (f.type === 'idea' ? 'Weekly Idea' : 'Weekly Problem'), sub: (f.content || '').slice(0, 120), feedback: f });
     }
-    for (const a of (att || [])) {
-      if (reviewedAtt.has(a.meeting_id + ':' + a.user_id)) continue;
-      if (!a.note || !a.note.trim()) continue;
-      items.push({ kind: 'meeting', kindLabel: 'Meeting report', id: a.id, ts: a.created_at || new Date().toISOString(), who: pmap[a.user_id], late: false, title: mmap[a.meeting_id]?.title || 'Meeting', sub: a.note.slice(0, 120), att: a });
+    for (const a of (mergedAtt || [])) {
+      if (a.scored || !a.hasSubmittedReport) continue;
+      const m = mmap[a.meeting_id];
+      const ph = m ? window.DS.meetingPhase(m) : null;
+      const st = (a.attended && a.clock_in && ph) ? window.DS.calcClockStats(a.clock_in, a.clock_out, ph.schedStartHHMM) : null;
+      const summaryText = a.attended
+        ? `${a.clock_in ? `In ${a.clock_in} → Out ${a.clock_out || '—'} · ` : ''}${a.understanding || a.contribution || a.rawNote || ''}`
+        : `Absent: ${a.absence_reason || a.rawNote || ''}`;
+      items.push({
+        kind: 'meeting',
+        kindLabel: 'Meeting report',
+        id: `${a.meeting_id}~${a.user_id}`,
+        ts: a.submitted_at || a.created_at || new Date().toISOString(),
+        who: pmap[a.user_id],
+        late: Boolean(st?.isLateEntry),
+        lateMin: 0,
+        lateCustom: st?.isLateEntry ? st.punctuality : '',
+        title: m?.title || 'Meeting',
+        sub: summaryText.slice(0, 130),
+        att: a,
+      });
     }
     items.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
 
@@ -528,9 +576,11 @@
                           <td class="col-nowrap">
                             ${it.missed
                               ? '<span class="tag alert">Missed (0)</span>'
-                              : it.late
-                                ? `<span class="tag alert">Late by ${lateBy(it.lateMin)}</span>`
-                                : '<span class="tag ok">On time</span>'}
+                              : it.lateCustom
+                                ? `<span class="tag alert">${esc(it.lateCustom)}</span>`
+                                : it.late
+                                  ? `<span class="tag alert">Late by ${lateBy(it.lateMin)}</span>`
+                                  : '<span class="tag ok">On time</span>'}
                           </td>
                           <td class="col-nowrap"><span class="cell-secondary">${fmtDT(it.ts)}</span></td>
                           <td class="col-actions">
@@ -698,39 +748,85 @@
     }
 
     if (kind === 'meeting') {
-      const { data: a } = await sb.from('meeting_attendance').select('*').eq('id', id).single();
-      if (!a) return toast('Report not found.', true);
-      const { data: m } = await sb.from('meetings').select('*').eq('id', a.meeting_id).maybeSingle();
+      let meetingId = null, userId = null;
+      if (String(id).includes('~')) {
+        [meetingId, userId] = String(id).split('~');
+      } else {
+        const { data: singleA } = await sb.from('meeting_attendance').select('*').eq('id', id).maybeSingle();
+        meetingId = singleA?.meeting_id;
+        userId = singleA?.user_id;
+      }
+      if (!meetingId || !userId) return toast('Meeting report not found.', true);
+      const [mergedList, { data: rawM }] = await Promise.all([
+        window.DS.loadMergedMeetingReports([meetingId]),
+        sb.from('meetings').select('*').eq('id', meetingId).maybeSingle(),
+      ]);
+      const a = mergedList.find(x => x.user_id === userId);
+      if (!a) return toast('Meeting report not found.', true);
+      const m = window.DS.meeting(rawM);
+      const ph = window.DS.meetingPhase(m);
+      const st = (a.attended && a.clock_in) ? window.DS.calcClockStats(a.clock_in, a.clock_out, ph.schedStartHHMM) : null;
       const who = pmap[a.user_id];
+      const mine = a.user_id === S.user.id;
+
       openShell({
-        title: 'Meeting report — ' + (m?.title || 'Meeting'),
-        meta: `${E(nameOf(who))} · attended ${a.attended ? 'yes' : 'no'}`,
+        title: 'Post-meeting report — ' + (m?.title || 'Meeting'),
+        meta: `${E(nameOf(who))} · Scheduled ${ph.schedStartHHMM} – ${ph.schedEndHHMM} (${fmtD((m?.starts_at || '').slice(0, 10))})`,
+        disabled: mine,
+        disabledNote: mine ? 'You cannot score your own meeting report.' : '',
         body: `<dl class="kv">
-            <dt>Attended</dt><dd>${a.attended ? 'Yes' : 'No'}</dd>
-            <dt>Contribution &amp; feedback</dt><dd>${E(a.note || '—')}</dd>
-            <dt>Meeting date</dt><dd>${fmtDT(window.DS.meeting(m)?.starts_at || m?.meeting_date)}</dd>
+            <dt>Attendance</dt><dd>${a.attended ? '<span class="tag ok">Attended</span>' : '<span class="tag alert">Absent</span>'}</dd>
+            ${a.attended ? `
+              <dt>Clock-in (Entered)</dt><dd><b>${E(a.clock_in || '—')}</b> ${st?.punctuality ? `<span class="tag ${st.isLateEntry ? 'alert' : 'ok'}" style="margin-left:6px">${E(st.punctuality)}</span>` : ''}</dd>
+              <dt>Clock-out (Left)</dt><dd><b>${E(a.clock_out || '—')}</b>${st?.durText ? ` · Total time: <b>${E(st.durText)}</b>` : ''}</dd>
+              <dt>Stayed till close</dt><dd>${a.stayed_till_close === false ? '<span class="tag alert">No — left early</span>' : '<span class="tag ok">Yes — stayed until close</span>'}</dd>
+              <dt>What they understood</dt><dd style="white-space:pre-wrap">${E(a.understanding || a.rawNote || '—')}</dd>
+              <dt>Contribution &amp; actions</dt><dd style="white-space:pre-wrap">${E(a.contribution || '—')}</dd>
+              ${a.feedback ? `<dt>Questions / feedback</dt><dd style="white-space:pre-wrap">${E(a.feedback)}</dd>` : ''}
+            ` : `
+              <dt>Absence reason</dt><dd style="white-space:pre-wrap">${E(a.absence_reason || a.rawNote || '—')}</dd>
+            `}
           </dl>`,
-        score: a.score ?? null, note: a.review_note || '',
+        score: a.score ?? null,
+        note: a.review_note || '',
         saveLabel: 'Approve and save score',
         onSave: async (score, note) => {
-          const { error } = await sb.from('meeting_attendance').update({
-            scored: true, score, review_note: note || null, reviewed_by: S.user.id, reviewed_at: new Date().toISOString(),
-          }).eq('id', id);
+          const { error } = await sb.from('meeting_attendance').upsert({
+            meeting_id: meetingId,
+            user_id: userId,
+            attended: a.attended,
+            note: a.rawNote || window.DS.formatMeetingReportNote(a),
+            scored: true,
+            score,
+            review_note: note || null,
+            reviewed_by: S.user.id,
+            reviewed_at: new Date().toISOString(),
+          }, { onConflict: 'meeting_id,user_id' });
           if (error) return toast(error.message, true);
-          await audit('meeting_report_approve', 'meeting_attendance:' + id, null, score);
-          await notifyUser(a.user_id, 'score', 'Meeting report approved', `Score ${score}/100.`, 'scores');
-          toast('Approved and scored.');
-          window.DS.modal.close(); window.DS.navigate('review');
+          await audit('meeting_report_approve', `meeting_attendance:${meetingId}:${userId}`, null, score);
+          await notifyUser(a.user_id, 'score', `Meeting report scored: ${m?.title || 'Meeting'}`, `Score ${score}/100${note ? ' — ' + note : ''}`, 'meetings');
+          toast('✓ Meeting report approved and scored.');
+          window.DS.modal.close();
+          window.DS.navigate(S.route === 'meetings' ? 'meetings' : 'review');
         },
         onReject: async (note) => {
-          const { error } = await sb.from('meeting_attendance').update({
-            scored: true, review_note: note || 'Please resubmit.', reviewed_by: S.user.id, reviewed_at: new Date().toISOString(),
-          }).eq('id', id);
+          const { error } = await sb.from('meeting_attendance').upsert({
+            meeting_id: meetingId,
+            user_id: userId,
+            attended: a.attended,
+            note: a.rawNote || window.DS.formatMeetingReportNote(a),
+            scored: true,
+            score: null,
+            review_note: note || 'Please update and resubmit your meeting report.',
+            reviewed_by: S.user.id,
+            reviewed_at: new Date().toISOString(),
+          }, { onConflict: 'meeting_id,user_id' });
           if (error) return toast(error.message, true);
-          await audit('meeting_report_reject', 'meeting_attendance:' + id, null, note);
-          await notifyUser(a.user_id, 'report_rejected', 'Meeting report needs resubmission', note || null, 'meetings');
-          toast('Rejected.', true);
-          window.DS.modal.close(); window.DS.navigate('review');
+          await audit('meeting_report_reject', `meeting_attendance:${meetingId}:${userId}`, null, note);
+          await notifyUser(a.user_id, 'report_rejected', `Meeting report needs revision: ${m?.title || 'Meeting'}`, note || null, 'meetings');
+          toast('Asked member to revise meeting report.', true);
+          window.DS.modal.close();
+          window.DS.navigate(S.route === 'meetings' ? 'meetings' : 'review');
         },
       });
     }
@@ -2219,9 +2315,74 @@
         ],
         actions: [
           t.evidence_url ? { label: 'Open evidence ↗', href: t.evidence_url } : null,
+          { label: 'Edit task', onClick: () => openEditTaskModal(t.id) },
           t.status !== 'Done' ? { label: 'Mark Done', className: 'primary', onClick: () => updateAdminTaskStatus(t.id, 'Done') } : null,
           { label: 'Delete task', className: 'alert', onClick: () => deleteTaskById(t.id) },
         ],
+      });
+    };
+
+    const openEditTaskModal = (taskId) => {
+      const t = (tasks || []).find(x => x.id === taskId);
+      if (!t) return;
+      const curAssignee = (assignees || []).find(a => a.task_id === t.id)?.user_id || t.assignee_id || '';
+      const normSt = normTaskStatus(t.status);
+      window.DS.modal.open(`
+        <div class="modal-head">
+          <div>
+            <h2 style="margin:0 0 4px">Edit task</h2>
+            <p class="muted small" style="margin:0">Update deliverable details, assignee, unit, priority, or deadline.</p>
+          </div>
+          <button type="button" class="btn sm ghost" id="et-close" aria-label="Close" style="padding:4px 8px">✕</button>
+        </div>
+        <form id="et-form" novalidate>
+          <div class="field"><label class="label" for="et-title">Title *</label><input class="input" id="et-title" required value="${esc(t.title || '')}"></div>
+          <div class="field"><label class="label" for="et-desc">Description</label><textarea class="input" id="et-desc">${esc(t.description || '')}</textarea></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 16px">
+            <div class="field"><label class="label" for="et-status">Status</label><select class="input" id="et-status">${TASK_STATUS.map(s => `<option ${normSt === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="et-pri">Priority</label><select class="input" id="et-pri">${['Low','Medium','High','Critical'].map(p => `<option ${(t.priority || 'Medium') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="et-due">Due date</label><input class="input" id="et-due" type="date" value="${esc(t.due_date || '')}"></div>
+            <div class="field"><label class="label" for="et-assignee">Assign to member</label><select class="input" id="et-assignee"><option value="">Unassigned</option>${people.map(p => `<option value="${p.id}" ${curAssignee === p.id ? 'selected' : ''}>${esc(nameOf(p))}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="et-unit">Assign to unit</label><select class="input" id="et-unit"><option value="">No unit</option>${units.map(u => `<option value="${u.id}" ${t.unit_id === u.id ? 'selected' : ''}>${esc(unitOptionLabel(u))}</option>`).join('')}</select></div>
+            <div class="field"><label class="label" for="et-okr">Link to OKR</label><select class="input" id="et-okr"><option value="">No OKR</option>${(okrs || []).map(o => `<option value="${o.id}" ${t.okr_id === o.id ? 'selected' : ''}>${esc(o.title || o.objective || 'OKR')}</option>`).join('')}</select></div>
+          </div>
+          <div class="field"><label class="label" for="et-ev">Evidence link (URL)</label><input class="input" id="et-ev" type="url" value="${esc(t.evidence_url || '')}" placeholder="https://drive.google.com/…"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="et-cancel">Cancel</button>
+            <button type="submit" class="btn primary" id="et-save">Save task changes</button>
+          </div>
+        </form>
+      `, { wide: true });
+      $('#et-close')?.addEventListener('click', window.DS.modal.close);
+      $('#et-cancel')?.addEventListener('click', window.DS.modal.close);
+      $('#et-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = $('#et-title').value.trim();
+        if (!title) return toast('Task title is required.', true);
+        const btn = $('#et-save');
+        if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+        const stMap = { 'To do': 'To Do', 'In progress': 'In Progress', 'In review': 'In Review', 'Done': 'Done' };
+        const newAssignee = $('#et-assignee').value || null;
+        const { error } = await sb.from('tasks').update({
+          title,
+          description: $('#et-desc').value.trim() || null,
+          status: stMap[$('#et-status').value] || $('#et-status').value,
+          priority: $('#et-pri').value,
+          due_date: $('#et-due').value || null,
+          assignee_id: newAssignee,
+          unit_id: $('#et-unit').value || null,
+          okr_id: $('#et-okr').value || null,
+          evidence_url: $('#et-ev').value.trim() || null,
+        }).eq('id', t.id);
+        if (error) { toast(error.message, true); if (btn) { btn.disabled = false; btn.textContent = 'Save task changes'; } return; }
+        await sb.from('task_assignees').delete().eq('task_id', t.id);
+        if (newAssignee) {
+          await sb.from('task_assignees').upsert({ task_id: t.id, user_id: newAssignee, assigned_by: S.user.id }, { onConflict: 'task_id,user_id' });
+        }
+        await audit('task_updated', 'tasks:' + t.id, t.title, title);
+        window.DS.modal.close();
+        toast('✓ Task updated.');
+        window.DS.navigate('tasks');
       });
     };
 
@@ -2255,6 +2416,7 @@
                   const normSt = normTaskStatus(t.status);
                   const actions = [
                     { label: 'View task details', icon: IC.eye, attrs: `data-view-task="${t.id}"` },
+                    { label: 'Edit task', icon: IC.edit, attrs: `data-edit-task="${t.id}"` },
                     !isDone ? { label: 'Mark Done', icon: IC.check, attrs: `data-done-task="${t.id}"` } : null,
                     t.evidence_url ? { label: 'Open evidence link', icon: IC.external, attrs: `onclick="window.open('${esc(t.evidence_url)}', '_blank')"` } : null,
                     { divider: true },
@@ -2288,6 +2450,7 @@
                       <td class="col-actions">
                         <div class="cell-actions">
                           <button type="button" class="btn sm ghost" data-view-task="${t.id}">View</button>
+                          <button type="button" class="btn sm" data-edit-task="${t.id}">Edit</button>
                           ${window.DS.renderActionMenu(actions)}
                         </div>
                       </td>
@@ -2304,6 +2467,7 @@
       $$('[data-setst]', container).forEach(sel => sel.addEventListener('change', () => updateAdminTaskStatus(sel.dataset.setst, sel.value)));
       $$('[data-done-task]', container).forEach(b => b.addEventListener('click', () => updateAdminTaskStatus(b.dataset.doneTask, 'Done')));
       $$('[data-view-task]', container).forEach(b => b.addEventListener('click', () => openTaskModal(b.dataset.viewTask)));
+      $$('[data-edit-task]', container).forEach(b => b.addEventListener('click', () => openEditTaskModal(b.dataset.editTask)));
       $$('[data-del-task]', container).forEach(b => b.addEventListener('click', () => deleteTaskById(b.dataset.delTask, b)));
       window.DS.initActionMenus(container);
       window.DS.bindPagination(container, (p) => { taskPage = p; renderTasksBody(); });
@@ -2347,61 +2511,108 @@
   };
 
   /* ============================================================
-     MEETINGS (admin)
+     MEETINGS (admin: easy duration creation + post-meeting clock-in/out & understanding matrix)
      ============================================================ */
   window.renderMeetingsAdmin = async function (v) {
-    const [people, units, meetingsRes, attRes, umRes] = await Promise.all([
-      loadPeople(), loadUnits(),
+    const [people, units, meetingsRes, mergedAtt, umRes] = await Promise.all([
+      loadPeople(),
+      loadUnits(),
       sb.from('meetings').select('*, units:unit_id(name)').order('starts_at', { ascending: false }),
-      sb.from('meeting_attendance').select('*'),
+      window.DS.loadMergedMeetingReports(),
       sb.from('unit_members').select('unit_id,user_id'),
     ]);
     const meetings = meetingsRes.data || [];
-    const att = attRes.data || [];
+    const att = mergedAtt || [];
     const um = umRes.data || [];
     const activePeople = people.filter(p => p.active !== false);
+    const pmap = Object.fromEntries(people.map(p => [p.id, p]));
     const list = meetings;
     let meetPage = 1;
+    let meetFilter = 'all';
+
+    const todayStr = todayLagos();
+    const nextHourNum = Math.min(22, new Date().getHours() + 1);
+    const defaultStartHHMM = `${String(nextHourNum).padStart(2, '0')}:00`;
+    const defaultEndHHMM = `${String(Math.min(23, nextHourNum + 1)).padStart(2, '0')}:00`;
+
+    const addMinutesHHMM = (hhmm, addMin) => {
+      const m = String(hhmm || '10:00').match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return '11:00';
+      const total = (Number(m[1]) * 60 + Number(m[2]) + addMin) % 1440;
+      return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+    };
 
     function renderView() {
-      const pg = window.DS.paginate(list, meetPage, 25);
+      const liveOrUpcoming = list.filter(m => window.DS.meetingPhase(m).phase !== 'ended');
+      const endedMeetings = list.filter(m => window.DS.meetingPhase(m).phase === 'ended');
+
+      const filtered = list.filter(m => {
+        const ph = window.DS.meetingPhase(m).phase;
+        if (meetFilter === 'upcoming') return ph !== 'ended';
+        if (meetFilter === 'ended') return ph === 'ended';
+        return true;
+      });
+      const pg = window.DS.paginate(filtered, meetPage, 25);
+
       v.innerHTML = `
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>Create a meeting</h3>
-              <p class="small muted" style="margin-top:2px">Schedule a company-wide or unit sync and invite attendees</p>
+              <h3>Schedule a meeting</h3>
+              <p class="small muted" style="margin-top:2px">Set date, start &amp; end time (so expiration is tracked automatically), and invite a unit or team members</p>
             </div>
           </div>
           <form id="nm-form" novalidate>
-            <div class="field"><label class="label" for="mt-title">Title</label><input class="input" id="mt-title" required placeholder="Weekly unit sync"></div>
-            <div class="field"><label class="label" for="mt-desc">Description / agenda</label><textarea class="input" id="mt-desc" placeholder="Agenda"></textarea></div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 16px">
-              <div class="field"><label class="label" for="mt-start">Starts</label><input class="input" id="mt-start" type="datetime-local" required></div>
-              <div class="field"><label class="label" for="mt-end">Ends</label><input class="input" id="mt-end" type="datetime-local"></div>
-              <div class="field"><label class="label" for="mt-unit">Invite unit</label><select class="input" id="mt-unit"><option value="">Everyone</option>${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</select></div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 16px">
+              <div class="field"><label class="label" for="mt-title">Meeting title *</label><input class="input" id="mt-title" required placeholder="e.g. Weekly Product Operations Sync"></div>
+              <div class="field"><label class="label" for="mt-unit">Target unit</label><select class="input" id="mt-unit"><option value="">Everyone (All-Hands)</option>${units.map(u => `<option value="${u.id}">${esc(unitOptionLabel(u))}</option>`).join('')}</select></div>
             </div>
-            <div class="field"><label class="label" for="mt-link">Meeting link (URL)</label><input class="input" id="mt-link" type="url" placeholder="https://meet.google.com/…"></div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0 16px">
+              <div class="field"><label class="label" for="mt-date">Meeting date *</label><input class="input" id="mt-date" type="date" required value="${esc(todayStr)}"></div>
+              <div class="field"><label class="label" for="mt-start-time">Start time *</label><input class="input" id="mt-start-time" type="time" required value="${esc(defaultStartHHMM)}"></div>
+              <div class="field">
+                <label class="label" for="mt-end-time">End / expiration time *</label>
+                <input class="input" id="mt-end-time" type="time" required value="${esc(defaultEndHHMM)}">
+                <div class="duration-chips" id="mt-dur-chips">
+                  <button type="button" class="dur-chip" data-dur="30">30m</button>
+                  <button type="button" class="dur-chip" data-dur="45">45m</button>
+                  <button type="button" class="dur-chip active" data-dur="60">1h</button>
+                  <button type="button" class="dur-chip" data-dur="90">1.5h</button>
+                  <button type="button" class="dur-chip" data-dur="120">2h</button>
+                </div>
+              </div>
+            </div>
+            <div class="field"><label class="label" for="mt-link">Meeting link (Google Meet / Zoom / Teams URL)</label><input class="input" id="mt-link" type="url" placeholder="https://meet.google.com/…"></div>
+            <div class="field"><label class="label" for="mt-desc">Agenda &amp; discussion goals</label><textarea class="input" id="mt-desc" style="min-height:84px" placeholder="Key topics and expected decisions…"></textarea></div>
             <div class="field">
               <div class="pw-label-row">
                 <label class="label" style="margin-bottom:0">Invite members</label>
-                <span class="tiny muted" id="mt-invite-hint">Select individual members or pick a unit above</span>
+                <span class="tiny muted" id="mt-invite-hint">Select individual members or pick a unit above to pre-select its roster</span>
               </div>
               ${window.DS.renderMemberPicker({ id: 'mt-invite', people: activePeople })}
             </div>
             <div class="error-box hidden" id="nm-error" style="margin-bottom:14px"></div>
-            <button class="btn accent" id="nm-submit" type="submit">Create meeting</button>
+            <button class="btn accent" id="nm-submit" type="submit">Schedule meeting &amp; notify attendees</button>
           </form>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>Meetings</h3>
-              <p class="small muted" style="margin-top:2px">${list.length} meeting${list.length === 1 ? '' : 's'} recorded</p>
+              <h3>Meetings &amp; post-meeting attendance reports</h3>
+              <p class="small muted" style="margin-top:2px">Inspect clock-in/out times, who stayed until close, and what each member understood</p>
             </div>
             <span class="tag muted-tag">Page ${pg.curPage} of ${pg.totalPages}</span>
           </div>
+
+          <div class="rq-toolbar">
+            <div class="filter-chips" role="tablist" aria-label="Filter meetings">
+              <button type="button" class="filter-chip ${meetFilter === 'all' ? 'active' : ''}" data-mfilter="all">All <span class="chip-count">${list.length}</span></button>
+              <button type="button" class="filter-chip ${meetFilter === 'upcoming' ? 'active' : ''}" data-mfilter="upcoming">Live &amp; Upcoming <span class="chip-count">${liveOrUpcoming.length}</span></button>
+              <button type="button" class="filter-chip ${meetFilter === 'ended' ? 'active' : ''}" data-mfilter="ended">Ended / Past <span class="chip-count">${endedMeetings.length}</span></button>
+            </div>
+          </div>
+
           ${pg.items.length ? `
             <div class="table-shell">
               <div class="table-wrap">
@@ -2410,8 +2621,9 @@
                     <tr>
                       <th>Meeting</th>
                       <th>Schedule</th>
+                      <th>State</th>
                       <th>Target Unit</th>
-                      <th>Attendance</th>
+                      <th>Attendance &amp; Reports</th>
                       <th>Links</th>
                       <th class="col-actions">Actions</th>
                     </tr>
@@ -2419,13 +2631,19 @@
                   <tbody>
                     ${pg.items.map(raw => {
                       const m = window.DS.meeting(raw);
+                      const ph = window.DS.meetingPhase(m);
                       const reports = att.filter(a => a.meeting_id === m.id);
-                      const yes = reports.filter(a => a.attended).length;
+                      const submittedReps = reports.filter(a => a.hasSubmittedReport);
+                      const yes = reports.filter(a => a.attended && (a.hasSubmittedReport || a.attended === true)).length;
+                      const unscored = submittedReps.filter(a => !a.scored).length;
+
                       const actions = [
-                        { label: 'View details', icon: IC.eye, attrs: `data-view-meeting="${m.id}"` },
-                        { label: 'Mark attendance', icon: IC.users, attrs: `data-att="${m.id}"` },
-                        { label: 'Notes link', icon: IC.report, attrs: `data-notes="${m.id}"` },
-                        m.link ? { label: 'Join meeting', icon: IC.external, attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
+                        { label: 'Inspect attendance & reports', icon: IC.eye, attrs: `data-inspect-reports="${m.id}"` },
+                        { label: 'Quick tick attendance', icon: IC.users, attrs: `data-att="${m.id}"` },
+                        { label: 'Post notes link', icon: IC.report, attrs: `data-notes="${m.id}"` },
+                        m.link ? { label: 'Open meeting link', icon: IC.external, attrs: `onclick="window.open('${esc(m.link)}', '_blank')"` } : null,
+                        { divider: true },
+                        { label: 'Delete meeting', icon: IC.trash, isAlert: true, attrs: `data-del-meeting="${m.id}"` },
                       ];
                       return `
                         <tr>
@@ -2437,13 +2655,23 @@
                           </td>
                           <td class="col-nowrap">
                             <div class="cell-stack">
-                              <span class="cell-primary" style="font-weight:600">${fmtDT(m.starts_at)}</span>
-                              ${m.ends_at ? `<span class="cell-secondary">Ends ${fmtDT(m.ends_at)}</span>` : ''}
+                              <span class="cell-primary">${fmtD((m.starts_at || '').slice(0, 10))}</span>
+                              <span class="cell-secondary">${ph.schedStartHHMM} – ${ph.schedEndHHMM} (${ph.durationMin}m)</span>
                             </div>
+                          </td>
+                          <td class="col-nowrap">
+                            ${ph.phase === 'live'
+                              ? '<span class="live-pill"><span class="live-dot"></span>Live now</span>'
+                              : ph.phase === 'ended'
+                                ? '<span class="tag muted-tag">Ended</span>'
+                                : '<span class="tag brand">Upcoming</span>'}
                           </td>
                           <td class="col-nowrap"><span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span></td>
                           <td class="col-nowrap">
-                            ${reports.length ? `<span class="tag ok">${yes} / ${reports.length} attended</span>` : '<span class="muted small">No reports yet</span>'}
+                            <div class="cell-tags">
+                              <span class="tag ${submittedReps.length ? 'ok' : 'muted-tag'}">${submittedReps.length} report${submittedReps.length === 1 ? '' : 's'} · ${yes} present</span>
+                              ${unscored ? `<span class="tag brand">${unscored} to score</span>` : ''}
+                            </div>
                           </td>
                           <td class="col-nowrap">
                             <div class="cell-tags">
@@ -2454,8 +2682,8 @@
                           </td>
                           <td class="col-actions">
                             <div class="cell-actions">
-                              <button type="button" class="btn sm ghost" data-view-meeting="${m.id}">View</button>
-                              <button type="button" class="btn sm" data-att="${m.id}">Attendance</button>
+                              <button type="button" class="btn sm primary" data-inspect-reports="${m.id}">Reports (${submittedReps.length})</button>
+                              <button type="button" class="btn sm ghost" data-view-meeting="${m.id}">Details</button>
                               ${window.DS.renderActionMenu(actions)}
                             </div>
                           </td>
@@ -2467,7 +2695,7 @@
               </div>
               ${pg.renderBar('meetings')}
             </div>
-          ` : emptyState('No meetings yet', 'Create one above and invite a unit or individual members.')}
+          ` : emptyState('No meetings in this view', 'Schedule a meeting above and invite a unit or individual members.')}
         </div>`;
 
       bindEvents();
@@ -2478,14 +2706,147 @@
       });
     }
 
+    // Full post-meeting attendance, clock-in/clock-out & understanding inspection modal
+    const openMeetingReportsModal = (meetingId) => {
+      const raw = list.find(x => x.id === meetingId);
+      if (!raw) return;
+      const m = window.DS.meeting(raw);
+      const ph = window.DS.meetingPhase(m);
+      const reports = att.filter(a => a.meeting_id === m.id);
+
+      window.DS.modal.open(`
+        <div class="modal-head">
+          <div>
+            <h2 style="margin:0 0 4px">Attendance &amp; understanding reports</h2>
+            <p class="muted small" style="margin:0"><b>${esc(m.title)}</b> · Scheduled ${fmtD((m.starts_at || '').slice(0, 10))} (${ph.schedStartHHMM} – ${ph.schedEndHHMM})</p>
+          </div>
+          <button type="button" class="btn sm ghost" id="mrm-close" aria-label="Close" style="padding:4px 8px">✕</button>
+        </div>
+
+        ${reports.length ? `
+          <div class="table-wrap" style="margin-bottom:16px">
+            <table class="ds ds-wide">
+              <thead>
+                <tr>
+                  <th>Member</th>
+                  <th>Status</th>
+                  <th>Clock-In → Clock-Out</th>
+                  <th>Stayed Till Close</th>
+                  <th>What They Understood</th>
+                  <th>Score</th>
+                  <th class="col-actions">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${reports.map(r => {
+                  const who = pmap[r.user_id];
+                  const st = (r.attended && r.clock_in) ? window.DS.calcClockStats(r.clock_in, r.clock_out, ph.schedStartHHMM) : null;
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-user" style="min-width:165px">
+                          <div class="cell-avatar">${esc(window.DS.getInitials(nameOf(who)))}</div>
+                          <span class="cell-primary">${esc(nameOf(who))}</span>
+                        </div>
+                      </td>
+                      <td class="col-nowrap">
+                        ${!r.hasSubmittedReport
+                          ? (r.attended ? '<span class="tag ok">Marked present</span>' : '<span class="tag muted-tag">Invited · No report</span>')
+                          : (r.attended ? '<span class="tag ok">Attended</span>' : '<span class="tag alert">Absent</span>')}
+                      </td>
+                      <td class="col-nowrap">
+                        ${r.clock_in || r.clock_out
+                          ? `<div class="cell-stack">
+                               <span class="cell-primary">${esc(r.clock_in || '—')} → ${esc(r.clock_out || '—')}${st?.durText ? ` (${esc(st.durText)})` : ''}</span>
+                               ${st?.punctuality ? `<span class="tiny ${st.isLateEntry ? 'alert-text' : 'muted'}">${esc(st.punctuality)}</span>` : ''}
+                             </div>`
+                          : '<span class="muted small">—</span>'}
+                      </td>
+                      <td class="col-nowrap">
+                        ${!r.hasSubmittedReport || !r.attended
+                          ? '<span class="muted small">—</span>'
+                          : (r.stayed_till_close === false ? '<span class="tag alert">Left early</span>' : '<span class="tag ok">Yes</span>')}
+                      </td>
+                      <td>
+                        <div class="cell-snippet" style="max-width:260px" title="${esc(r.understanding || r.absence_reason || r.rawNote || '')}">
+                          ${esc(r.understanding || r.absence_reason || r.rawNote || 'No written report yet')}
+                        </div>
+                      </td>
+                      <td class="col-nowrap">
+                        ${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Unscored</span>'}
+                      </td>
+                      <td class="col-actions">
+                        ${r.hasSubmittedReport
+                          ? `<button type="button" class="btn sm accent" data-score-mrep="${m.id}~${r.user_id}">${r.score != null ? 'Re-score' : 'Review & score'}</button>`
+                          : '<span class="tiny muted">Waiting</span>'}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty" style="margin-bottom:16px"><div class="big">No attendance reports yet</div><div class="hint">Members will submit their clock-in, clock-out, and understanding summary once the meeting ends.</div></div>`}
+
+        <div class="details-footer">
+          <div class="details-footer-left">
+            <button type="button" class="btn sm" id="mrm-manual-att">Manual attendance checklist</button>
+          </div>
+          <div class="details-footer-right">
+            <button type="button" class="btn sm" id="mrm-done">Close</button>
+          </div>
+        </div>
+      `, { wide: true });
+
+      $('#mrm-close')?.addEventListener('click', window.DS.modal.close);
+      $('#mrm-done')?.addEventListener('click', window.DS.modal.close);
+      $('#mrm-manual-att')?.addEventListener('click', () => {
+        window.DS.modal.close();
+        attendanceModal(m.id, m.title, activePeople, att);
+      });
+      $$('[data-score-mrep]', $('#modal-box')).forEach(btn => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.scoreMrep;
+          window.DS.modal.close();
+          openReview('meeting', key);
+        });
+      });
+    };
+
     function bindEvents() {
       const invitePicker = window.DS.bindMemberPicker(v, 'mt-invite');
+
+      $$('[data-mfilter]', v).forEach(b => b.addEventListener('click', () => {
+        meetFilter = b.dataset.mfilter;
+        meetPage = 1;
+        renderView();
+      }));
+
+      // Duration quick-chips auto-calculate end time from start time
+      const startTimeInp = $('#mt-start-time', v);
+      const endTimeInp = $('#mt-end-time', v);
+      let activeDur = 60;
+
+      $$('#mt-dur-chips [data-dur]', v).forEach(chip => {
+        chip.addEventListener('click', () => {
+          activeDur = Number(chip.dataset.dur) || 60;
+          $$('#mt-dur-chips [data-dur]', v).forEach(c => c.classList.toggle('active', c === chip));
+          if (startTimeInp && endTimeInp) {
+            endTimeInp.value = addMinutesHHMM(startTimeInp.value, activeDur);
+          }
+        });
+      });
+      startTimeInp?.addEventListener('change', () => {
+        if (endTimeInp && activeDur) {
+          endTimeInp.value = addMinutesHHMM(startTimeInp.value, activeDur);
+        }
+      });
 
       $('#mt-unit')?.addEventListener('change', (e) => {
         const uid = e.target.value;
         const hint = $('#mt-invite-hint', v);
         if (!uid) {
-          if (hint) hint.textContent = 'Select individual members or pick a unit above';
+          if (hint) hint.textContent = 'Select individual members or pick a unit above to pre-select its roster';
           return;
         }
         const unitMemIds = um.filter(m => m.unit_id === uid).map(m => m.user_id);
@@ -2499,14 +2860,30 @@
         const btn = $('#nm-submit');
         err.classList.add('hidden'); err.classList.remove('show');
         const title = $('#mt-title').value.trim();
-        const start = $('#mt-start').value;
-        if (!title || !start) { err.textContent = 'Title and start time are required.'; err.classList.remove('hidden'); err.classList.add('show'); return; }
-        if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
+        const dateVal = $('#mt-date').value;
+        const startT = $('#mt-start-time').value;
+        const endT = $('#mt-end-time').value;
+        if (!title || !dateVal || !startT || !endT) {
+          err.textContent = 'Meeting title, date, start time, and end time are all required.';
+          err.classList.remove('hidden'); err.classList.add('show');
+          return;
+        }
+        const startDateObj = new Date(`${dateVal}T${startT}`);
+        let endDateObj = new Date(`${dateVal}T${endT}`);
+        if (endDateObj <= startDateObj) {
+          endDateObj = new Date(startDateObj.getTime() + 60 * 60 * 1000);
+        }
+
+        if (btn) { btn.disabled = true; btn.textContent = 'Scheduling…'; }
         const { data: created, error } = await sb.from('meetings').insert({
-          title, description: $('#mt-desc').value.trim() || null,
+          title,
+          description: $('#mt-desc').value.trim() || null,
           agenda: $('#mt-desc').value.trim() || null,
-          starts_at: new Date(start).toISOString(),
-          ends_at: $('#mt-end').value ? new Date($('#mt-end').value).toISOString() : null,
+          meeting_date: dateVal,
+          start_time: startT,
+          end_time: endT,
+          starts_at: startDateObj.toISOString(),
+          ends_at: endDateObj.toISOString(),
           unit_id: $('#mt-unit').value || null,
           location: $('#mt-link').value.trim() || null,
           meet_link: $('#mt-link').value.trim() || null,
@@ -2514,21 +2891,40 @@
         }).select().single();
         if (error) {
           err.textContent = error.message; err.classList.remove('hidden'); err.classList.add('show');
-          if (btn) { btn.disabled = false; btn.textContent = 'Create meeting'; }
+          if (btn) { btn.disabled = false; btn.textContent = 'Schedule meeting & notify attendees'; }
           return;
         }
         const picked = invitePicker.getSelected();
         for (const uid of picked) { try { await sb.from('meeting_attendance').insert({ meeting_id: created.id, user_id: uid, attended: false }); } catch (e) { /* best-effort */ } }
         await audit('meeting_created', 'meetings:' + created.id, null, title);
-        for (const uid of picked) await notifyUser(uid, 'meeting', 'New meeting: ' + title, fmtDT(new Date(start).toISOString()), 'meetings');
-        toast('✓ Meeting created.');
+        for (const uid of picked) await notifyUser(uid, 'meeting', 'New meeting: ' + title, `${fmtD(dateVal)} · ${startT} – ${endT}`, 'meetings');
+        toast('✓ Meeting scheduled.');
         window.DS.navigate('meetings');
       });
+
+      $$('[data-inspect-reports]', v).forEach(b => b.addEventListener('click', () => openMeetingReportsModal(b.dataset.inspectReports)));
 
       $$('[data-att]', v).forEach(b => b.addEventListener('click', () => {
         const raw = list.find(x => x.id === b.dataset.att);
         attendanceModal(b.dataset.att, raw?.title || 'Meeting', activePeople, att);
       }));
+
+      $$('[data-del-meeting]', v).forEach(b => b.addEventListener('click', async () => {
+        const raw = list.find(x => x.id === b.dataset.delMeeting);
+        const ok = await window.DS.confirmModal({
+          title: 'Delete meeting',
+          message: `Permanently delete "${raw?.title || 'this meeting'}" and its attendance records?`,
+          confirmLabel: 'Delete meeting',
+          isAlert: true,
+        });
+        if (!ok) return;
+        const { error } = await sb.from('meetings').delete().eq('id', b.dataset.delMeeting);
+        if (error) return toast(error.message, true);
+        await audit('meeting_deleted', 'meetings:' + b.dataset.delMeeting, raw?.title || null, null);
+        toast('✓ Meeting deleted.');
+        window.DS.navigate('meetings');
+      }));
+
       $$('[data-notes]', v).forEach(b => b.addEventListener('click', async () => {
         const raw = list.find(x => x.id === b.dataset.notes);
         const url = await window.DS.promptModal({
@@ -2551,28 +2947,32 @@
         const raw = list.find(x => x.id === b.dataset.viewMeeting);
         if (!raw) return;
         const m = window.DS.meeting(raw);
+        const ph = window.DS.meetingPhase(m);
         const reports = att.filter(a => a.meeting_id === m.id);
+        const submitted = reports.filter(a => a.hasSubmittedReport).length;
         const yes = reports.filter(a => a.attended).length;
         window.DS.showDetailsModal({
           title: m.title,
-          subtitle: `Meeting · ${fmtDT(m.starts_at)}`,
+          subtitle: `Meeting · ${fmtD((m.starts_at || '').slice(0, 10))} (${ph.schedStartHHMM} – ${ph.schedEndHHMM})`,
           iconHtml: IC.meeting,
           badgeHtml: `<span class="tag muted-tag">${esc(m.units?.name || 'Everyone')}</span>`,
           wide: true,
           rows: [
             { label: 'Title', value: m.title },
             { label: 'Starts', value: fmtDT(m.starts_at) },
-            { label: 'Ends', value: m.ends_at ? fmtDT(m.ends_at) : '—' },
+            { label: 'Ends / expires', value: m.ends_at ? fmtDT(m.ends_at) : '—' },
+            { label: 'Current state', value: ph.phase === 'live' ? 'Live now' : ph.phase === 'ended' ? 'Ended' : 'Upcoming' },
             { label: 'Target unit', value: m.units?.name || 'Everyone' },
             { label: 'Meeting link', isHtml: true, value: m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.link)} ↗</a>` : '<span class="muted">No link set</span>' },
             { label: 'Description / agenda', value: m.description || m.agenda || 'No agenda provided' },
-            { label: 'Attendance', value: `${yes} attended (${reports.length} reported)` },
+            { label: 'Attendance & reports', value: `${submitted} post-meeting report(s) submitted · ${yes} attended` },
             { label: 'Drive notes link', isHtml: true, value: m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.notes_link)} ↗</a>` : '<span class="muted">None</span>' },
           ],
           actions: [
-            { label: 'Notes link', onClick: () => $('[data-notes="' + m.id + '"]', v)?.click() },
-            { label: 'Mark attendance', onClick: () => attendanceModal(m.id, m.title, activePeople, att) },
-            m.link ? { label: 'Join meeting ↗', className: 'primary', href: m.link } : null,
+            { label: 'Delete meeting', className: 'alert', onClick: () => $('[data-del-meeting="' + m.id + '"]', v)?.click() },
+            { label: 'Post notes link', onClick: () => $('[data-notes="' + m.id + '"]', v)?.click() },
+            { label: `Inspect reports (${submitted})`, className: 'primary', onClick: () => openMeetingReportsModal(m.id) },
+            m.link ? { label: 'Join link ↗', href: m.link } : null,
           ],
         });
       }));
@@ -2801,6 +3201,7 @@
      SCORES & PERIODS (admin)
      ============================================================ */
   window.renderScoresAdmin = async function (v) {
+    await window.DS.ensureActivePeriods();
     const people = await loadPeople();
     const pmap = Object.fromEntries(people.map(p => [p.id, p]));
     const [{ data: criteria }, { data: periods }, { data: weekly }, { data: monthly }, { data: auditRows }] = await Promise.all([
