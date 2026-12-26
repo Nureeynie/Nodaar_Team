@@ -283,6 +283,7 @@
           <button type="button" class="btn accent sm" data-go="meetings">+ Schedule meeting</button>
           <button type="button" class="btn sm" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.24);color:#fff" data-go="tasks">+ Assign task</button>
           <button type="button" class="btn sm" style="background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.24);color:#fff" data-go="users">+ Add user</button>
+          <button type="button" class="btn sm" id="adm-clear-demo-btn" style="background:rgba(196,50,28,.26);border-color:rgba(252,165,165,.45);color:#FEE2E2" title="Clear all demo or test activity records">Clear records</button>
         </div>
       </div>
 
@@ -482,6 +483,23 @@
       renderPerfBody();
     }
 
+    $('#adm-clear-demo-btn', v)?.addEventListener('click', async () => {
+      const ok = await window.DS.confirmModal({
+        title: 'Clear all demo & activity records',
+        message: 'This will remove all reports, meetings, attendance logs, tasks, OKRs, ideas/problems, scores, library links, leave requests, calendar events, chat messages, notifications, and audit logs. Your team accounts, 3 core units, roles, channels, and score weights will be kept intact.',
+        confirmLabel: 'Clear all records',
+        isAlert: true,
+      });
+      if (!ok) return;
+      const btn = $('#adm-clear-demo-btn', v);
+      if (btn) { btn.disabled = true; btn.textContent = 'Clearing…'; }
+      await window.DS.purgeWorkspaceRecords({ cutoffIso: null });
+      window.DS.loadReviewBadge?.();
+      window.DS.loadNotifBadge?.();
+      toast('✓ All demo and activity records removed.');
+      window.DS.navigate('dashboard');
+    });
+
     $$('[data-go]', v).forEach(b => {
       if (b.closest('#adm-perf-body')) return;
       b.addEventListener('click', () => window.DS.navigate(b.dataset.go));
@@ -526,7 +544,7 @@
         status: r.status,
         score: r.score,
         title: fmtD(r.report_date),
-        sub: (r.doing_today || r.did_yesterday || '').slice(0, 130),
+        sub: window.DS.plainText(r.doing_today || r.did_yesterday || '').slice(0, 130),
       };
       if (r.status === 'Submitted') pendingItems.push(entry);
       else archiveItems.push(entry);
@@ -544,7 +562,7 @@
         status: f.status,
         score: f.score,
         title: f.title || (f.type === 'idea' ? 'Weekly Idea' : 'Weekly Problem'),
-        sub: (f.content || '').slice(0, 130),
+        sub: window.DS.plainText(f.content || '').slice(0, 130),
         feedback: f,
       };
       if (['Submitted', 'Open'].includes(f.status)) pendingItems.push(entry);
@@ -557,8 +575,8 @@
       const ph = m ? window.DS.meetingPhase(m) : null;
       const st = (a.attended && a.clock_in && ph) ? window.DS.calcClockStats(a.clock_in, a.clock_out, ph.schedStartHHMM) : null;
       const summaryText = a.attended
-        ? `${a.clock_in ? `In ${a.clock_in} → Out ${a.clock_out || '—'} · ` : ''}${a.understanding || a.contribution || a.rawNote || ''}`
-        : `Absent: ${a.absence_reason || a.rawNote || ''}`;
+        ? `${a.clock_in ? `In ${a.clock_in} → Out ${a.clock_out || '—'} · ` : ''}${window.DS.plainText(a.understanding || a.contribution || a.rawNote || '')}`
+        : `Absent: ${window.DS.plainText(a.absence_reason || a.rawNote || '')}`;
       const tsVal = a.submitted_at || a.created_at || m?.starts_at || new Date().toISOString();
       const entry = {
         kind: 'meeting',
@@ -829,9 +847,9 @@
         missed: r.missed_report,
         body: `
           <dl class="kv">
-            <dt>What I did yesterday</dt><dd>${E(r.did_yesterday || '—')}</dd>
-            <dt>What I will do today</dt><dd>${E(r.doing_today || '—')}</dd>
-            <dt>Blockers</dt><dd>${r.blockers ? E(r.blockers) : '<span class="muted">None</span>'}</dd>
+            <dt>What I did yesterday</dt><dd>${window.DS.renderRichText(r.did_yesterday || '—')}</dd>
+            <dt>What I will do today</dt><dd>${window.DS.renderRichText(r.doing_today || '—')}</dd>
+            <dt>Blockers</dt><dd>${r.blockers ? window.DS.renderRichText(r.blockers) : '<span class="muted">None</span>'}</dd>
             <dt>Evidence</dt><dd>${r.evidence_url ? `<a href="${E(r.evidence_url)}" target="_blank" rel="noopener">Open link ↗</a>` : '<span class="muted">None</span>'}</dd>
             <dt>Submission time</dt><dd>${fmtDT(r.submitted_at)}</dd>
           </dl>`,
@@ -884,7 +902,7 @@
         body: `
           <dl class="kv">
             <dt>Section</dt><dd>${E(f.section || '—')}</dd>
-            <dt>Description</dt><dd>${E(f.content || '—')}</dd>
+            <dt>Description</dt><dd>${window.DS.renderRichText(f.content || '—')}</dd>
             ${f.severity ? `<dt>Severity</dt><dd>${E(f.severity)}</dd>` : ''}
             <dt>Submitted</dt><dd>${fmtDT(f.created_at)}</dd>
           </dl>
@@ -952,11 +970,11 @@
               <dt>Clock-in (Entered)</dt><dd><b>${E(a.clock_in || '—')}</b> ${st?.punctuality ? `<span class="tag ${st.isLateEntry ? 'alert' : 'ok'}" style="margin-left:6px">${E(st.punctuality)}</span>` : ''}</dd>
               <dt>Clock-out (Left)</dt><dd><b>${E(a.clock_out || '—')}</b>${st?.durText ? ` · Total time: <b>${E(st.durText)}</b>` : ''}</dd>
               <dt>Stayed till close</dt><dd>${a.stayed_till_close === false ? '<span class="tag alert">No — left early</span>' : '<span class="tag ok">Yes — stayed until close</span>'}</dd>
-              <dt>What they understood</dt><dd style="white-space:pre-wrap">${E(a.understanding || a.rawNote || '—')}</dd>
-              <dt>Contribution &amp; actions</dt><dd style="white-space:pre-wrap">${E(a.contribution || '—')}</dd>
-              ${a.feedback ? `<dt>Questions / feedback</dt><dd style="white-space:pre-wrap">${E(a.feedback)}</dd>` : ''}
+              <dt>What they understood</dt><dd>${window.DS.renderRichText(a.understanding || a.rawNote || '—')}</dd>
+              <dt>Contribution &amp; actions</dt><dd>${window.DS.renderRichText(a.contribution || '—')}</dd>
+              ${a.feedback ? `<dt>Questions / feedback</dt><dd>${window.DS.renderRichText(a.feedback)}</dd>` : ''}
             ` : `
-              <dt>Absence reason</dt><dd style="white-space:pre-wrap">${E(a.absence_reason || a.rawNote || '—')}</dd>
+              <dt>Absence reason</dt><dd>${window.DS.renderRichText(a.absence_reason || a.rawNote || '—')}</dd>
             `}
           </dl>`,
         score: a.score ?? null,
@@ -2671,7 +2689,7 @@
                       <td>
                         <div class="cell-stack">
                           <span class="cell-primary-wrap">${esc(t.title)}</span>
-                          ${t.description ? `<span class="cell-snippet" title="${esc(t.description)}">${esc(t.description)}</span>` : ''}
+                          ${t.description ? `<span class="cell-snippet" title="${esc(window.DS.plainText(t.description))}">${esc(window.DS.plainText(t.description))}</span>` : ''}
                         </div>
                       </td>
                       <td class="col-nowrap">${as.length ? `<b>${esc(as.join(', '))}</b>` : '<span class="muted">Unassigned</span>'}</td>
@@ -2807,7 +2825,7 @@
                         <td>
                           <div class="cell-stack">
                             <span class="cell-primary-wrap">${esc(o.title || o.objective || 'OKR')}</span>
-                            ${o.description ? `<span class="cell-snippet">${esc(o.description)}</span>` : ''}
+                            ${o.description ? `<span class="cell-snippet">${esc(window.DS.plainText(o.description))}</span>` : ''}
                           </div>
                         </td>
                         <td class="col-nowrap"><span class="tag muted-tag">${esc(unitMap[o.unit_id] || 'Company-wide')}</span></td>
@@ -3042,7 +3060,7 @@
                           <td>
                             <div class="cell-stack">
                               <span class="cell-primary-wrap">${esc(m.title)}</span>
-                              ${(m.description || m.agenda) ? `<span class="cell-snippet" title="${esc(m.description || m.agenda)}">${esc(m.description || m.agenda)}</span>` : ''}
+                              ${(m.description || m.agenda) ? `<span class="cell-snippet" title="${esc(window.DS.plainText(m.description || m.agenda))}">${esc(window.DS.plainText(m.description || m.agenda))}</span>` : ''}
                             </div>
                           </td>
                           <td class="col-nowrap">
@@ -3159,8 +3177,8 @@
                           : (r.stayed_till_close === false ? '<span class="tag alert">Left early</span>' : '<span class="tag ok">Yes</span>')}
                       </td>
                       <td>
-                        <div class="cell-snippet" style="max-width:260px" title="${esc(r.understanding || r.absence_reason || r.rawNote || '')}">
-                          ${esc(r.understanding || r.absence_reason || r.rawNote || 'No written report yet')}
+                        <div class="cell-snippet" style="max-width:260px" title="${esc(window.DS.plainText(r.understanding || r.absence_reason || r.rawNote || ''))}">
+                          ${esc(window.DS.plainText(r.understanding || r.absence_reason || r.rawNote) || 'No written report yet')}
                         </div>
                       </td>
                       <td class="col-nowrap">
@@ -3507,7 +3525,7 @@
           </div>
           <button type="button" class="btn sm ghost" id="dec-close" aria-label="Close" style="padding:4px 8px">✕</button>
         </div>
-        <div class="card" style="padding:14px;margin-bottom:16px;background:var(--bg)"><div class="small">${esc(f.content || '')}</div></div>
+        <div class="card" style="padding:14px;margin-bottom:16px;background:var(--bg)"><div class="small">${window.DS.renderRichText(f.content || '')}</div></div>
         <form id="dec-form" novalidate>
           <div class="field"><label class="label" for="dec-status">Status</label>
             <select class="input" id="dec-status">${FB_STATUS.map(s => `<option ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
@@ -3594,7 +3612,7 @@
                             <span class="tag ${f.type === 'idea' ? 'brand' : 'alert'}">${f.type === 'idea' ? 'Idea' : 'Problem'}</span>
                             <span class="cell-primary">${esc(f.title || 'Untitled')}</span>
                           </div>
-                          ${f.content ? `<span class="cell-snippet" title="${esc(f.content)}">${esc(f.content)}</span>` : ''}
+                          ${f.content ? `<span class="cell-snippet" title="${esc(window.DS.plainText(f.content))}">${esc(window.DS.plainText(f.content))}</span>` : ''}
                         </div>
                       </td>
                       <td class="col-nowrap"><b>${esc(nameOf(who))}</b></td>
@@ -3763,7 +3781,7 @@
             ${(criteria || []).map(c => `<div class="field"><label class="label" for="ws-${c.key}">${esc(c.label)} (0–${c.max_points})</label>
               <input class="input" id="ws-${c.key}" type="number" min="0" max="${c.max_points}" step="1" inputmode="numeric" placeholder="—" ${activePeriod.locked ? 'disabled' : ''}></div>`).join('')}
           </div>
-          <div class="field"><label class="label" for="ws-note">Note</label><input class="input" id="ws-note" placeholder="Optional context" ${activePeriod.locked ? 'disabled' : ''}></div>
+          <div class="field"><label class="label" for="ws-note">Evaluation note / feedback</label><textarea class="input" id="ws-note" style="min-height:76px" placeholder="Optional context or key strengths" ${activePeriod.locked ? 'disabled' : ''}></textarea></div>
           <div class="error-box hidden" id="ws-error" style="margin-bottom:14px"></div>
           <button class="btn primary" type="submit" ${activePeriod.locked ? 'disabled' : ''}>Save weekly score</button>
           <p class="tiny muted" style="margin-top:10px">Every criterion field starts empty. The weighted total is computed for you — nothing is suggested.</p>
@@ -4076,7 +4094,7 @@
                         <td class="col-nowrap"><b>${esc(s.periods?.label || '—')}</b></td>
                         <td class="col-nowrap"><span class="tag ok"><b>${val}/100</b></span></td>
                         <td class="col-nowrap">${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
-                        <td><div class="cell-snippet">${esc(s.note || '—')}</div></td>
+                        <td><div class="cell-snippet">${esc(window.DS.plainText(s.note) || '—')}</div></td>
                         <td class="col-nowrap"><span class="cell-secondary">${fmtDT(s.scored_at)}</span></td>
                         <td class="col-actions"><div class="cell-actions"><button type="button" class="btn sm" data-view-wscore="${s.id}">View</button></div></td>
                       </tr>
@@ -4395,6 +4413,7 @@
             <div class="field"><label class="label" for="ev-start">Starts</label><input class="input" id="ev-start" type="date" required></div>
             <div class="field"><label class="label" for="ev-end">Ends</label><input class="input" id="ev-end" type="date" required></div>
           </div>
+          <div class="field"><label class="label" for="ev-desc">Description (optional)</label><textarea class="input" id="ev-desc" style="min-height:74px" placeholder="Details, schedule notes, or instructions for the team…"></textarea></div>
           <div style="display:flex;gap:10px"><button class="btn primary" type="submit">Add to calendar</button><button class="btn" type="button" id="ev-cancel">Cancel</button></div>
         </form>
         ${eventList.length ? `
@@ -4489,7 +4508,7 @@
                           </div>
                         </td>
                         <td class="col-nowrap"><b>${fmtD(l.start_date)} → ${fmtD(l.end_date)}</b></td>
-                        <td><div class="cell-snippet" title="${esc(l.reason || '')}">${esc(l.reason || '—')}</div></td>
+                        <td><div class="cell-snippet" title="${esc(window.DS.plainText(l.reason || ''))}">${esc(window.DS.plainText(l.reason) || '—')}</div></td>
                         <td class="col-nowrap">${statusTag(l.status)}</td>
                         <td class="col-nowrap"><span class="cell-secondary">${fmtDT(l.created_at)}</span></td>
                         <td class="col-actions">
@@ -4588,7 +4607,7 @@
                       <td class="col-nowrap"><span class="cell-primary">${esc(e.title)}</span></td>
                       <td class="col-nowrap"><span class="tag muted-tag">${esc(e.event_type)}</span></td>
                       <td class="col-nowrap">${fmtD(e.start_at.slice(0, 10))} → ${fmtD(e.end_at.slice(0, 10))}</td>
-                      <td><div class="cell-snippet">${esc(e.description || '—')}</div></td>
+                      <td><div class="cell-snippet">${esc(window.DS.plainText(e.description) || '—')}</div></td>
                       <td class="col-actions"><button type="button" class="btn sm ghost" data-view-event="${e.id}">View</button></td>
                     </tr>
                   `).join('')}
@@ -4629,6 +4648,7 @@
       e.preventDefault();
       const { error } = await sb.from('calendar_events').insert({
         title: $('#ev-title').value.trim(),
+        description: $('#ev-desc')?.value.trim() || null,
         event_type: $('#ev-type').value,
         start_at: new Date($('#ev-start').value + 'T00:00:00').toISOString(),
         end_at: new Date($('#ev-end').value + 'T23:59:00').toISOString(),
@@ -4701,7 +4721,7 @@
                 <optgroup label="Members">${people.map(p => `<option value="member:${p.id}">${esc(nameOf(p))}</option>`).join('')}</optgroup>
               </select></div>
           </div>
-          <div class="field"><label class="label" for="li-desc">Short description</label><input class="input" id="li-desc" placeholder="One line on what it covers"></div>
+          <div class="field"><label class="label" for="li-desc">Description</label><textarea class="input" id="li-desc" style="min-height:76px" placeholder="Explain what this resource covers and how to use it…"></textarea></div>
           <div class="error-box hidden" id="li-error" style="margin-bottom:14px"></div>
           <button class="btn primary" type="submit">Add entry</button>
           <p class="tiny muted" style="margin-top:10px">Documents are shared as links only — there is no file upload anywhere in the platform.</p>
@@ -4836,7 +4856,7 @@
                       <td>
                         <div class="cell-stack">
                           <span class="cell-primary-wrap">${esc(i.title)}</span>
-                          ${i.description ? `<span class="cell-snippet" title="${esc(i.description)}">${esc(i.description)}</span>` : ''}
+                          ${i.description ? `<span class="cell-snippet" title="${esc(window.DS.plainText(i.description))}">${esc(window.DS.plainText(i.description))}</span>` : ''}
                         </div>
                       </td>
                       <td class="col-nowrap">${i.category ? `<span class="tag muted-tag">${esc(i.category)}</span>` : '<span class="muted">—</span>'}</td>

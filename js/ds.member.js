@@ -187,7 +187,7 @@
 
           <div class="field">
             <label class="label" for="mr-fb">7. Questions or feedback (optional)</label>
-            <input class="input" id="mr-fb" value="${esc(initFeedback)}" placeholder="Any follow-up questions or suggestions to improve future meetings?">
+            <textarea class="input" id="mr-fb" style="min-height:76px" placeholder="Any follow-up questions or suggestions to improve future meetings?">${esc(initFeedback)}</textarea>
           </div>
         </div>
 
@@ -807,8 +807,8 @@
             ${existing ? `
               <div style="background:var(--bg);padding:12px 16px;border-radius:var(--r-sm);border:1px solid var(--line-soft);margin-bottom:16px">
                 <span class="small muted">Submitted ${fmtDT(existing.submitted_at)}</span>
-                ${existing.review_note ? `<div style="margin-top:4px;font-size:14.5px;font-weight:700;color:${existing.status === 'Approved' ? 'var(--ok)' : 'var(--alert)'}">Admin feedback: ${esc(existing.review_note)}</div>` : ''}
-                ${existing.score != null ? `<div style="margin-top:2px;font-size:14.5px;font-weight:700">Score awarded: <span style="color:var(--ok)">${existing.score}/100</span></div>` : ''}
+                ${existing.review_note ? `<div style="margin-top:6px;font-size:14.5px;color:${existing.status === 'Approved' ? 'var(--ok)' : 'var(--alert)'}"><b>Admin feedback:</b>${window.DS.renderRichText(existing.review_note)}</div>` : ''}
+                ${existing.score != null ? `<div style="margin-top:4px;font-size:14.5px;font-weight:700">Score awarded: <span style="color:var(--ok)">${existing.score}/100</span></div>` : ''}
               </div>
             ` : ''}
             <div class="error-box hidden" id="dr-error" style="margin-bottom:14px"></div>
@@ -834,15 +834,13 @@
                 </div>
                 <textarea class="input" id="dr-plan" required ${editable ? '' : 'disabled'} placeholder="• Deliver proposal draft&#10;• Fix UI bugs">${esc(initPlan)}</textarea>
               </div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 16px">
-                <div class="field">
-                  <label class="label" for="dr-block">3. Blockers / help needed (optional)</label>
-                  <input class="input" id="dr-block" ${editable ? '' : 'disabled'} value="${esc(initBlock)}" placeholder="Anything slowing you down? Leave blank if none.">
-                </div>
-                <div class="field">
-                  <label class="label" for="dr-ev">4. Proof of work / link (optional URL)</label>
-                  <input class="input" id="dr-ev" type="url" ${editable ? '' : 'disabled'} value="${esc(initEv)}" placeholder="https://docs.google.com/…">
-                </div>
+              <div class="field">
+                <label class="label" for="dr-block">3. Blockers / help needed (optional)</label>
+                <textarea class="input" id="dr-block" style="min-height:78px" ${editable ? '' : 'disabled'} placeholder="Anything slowing you down? Leave blank if none.">${esc(initBlock)}</textarea>
+              </div>
+              <div class="field">
+                <label class="label" for="dr-ev">4. Proof of work / link (optional URL)</label>
+                <input class="input" id="dr-ev" type="url" ${editable ? '' : 'disabled'} value="${esc(initEv)}" placeholder="https://docs.google.com/…">
               </div>
               <div class="field">
                 <label class="label">5. Work energy &amp; flow today</label>
@@ -947,7 +945,7 @@
             { label: 'Today', value: r.doing_today || '—' },
             { label: 'Blockers', value: r.blockers || 'None reported' },
             { label: 'Evidence link', isHtml: true, value: r.evidence_url ? `<a href="${esc(r.evidence_url)}" target="_blank" rel="noopener" class="btn sm ghost" style="padding:2px 8px;font-size:12px">Open drive link ↗</a>` : '<span class="muted">None attached</span>' },
-            { label: 'Admin feedback', isHtml: true, value: r.review_note ? `<b style="color:${r.status === 'Approved' ? 'var(--ok)' : r.status === 'Rejected' ? 'var(--alert)' : 'var(--ink)'}">${esc(r.review_note)}</b>` : '<span class="muted">No feedback yet</span>' },
+            { label: 'Admin feedback', isHtml: true, value: r.review_note ? `<div style="color:${r.status === 'Approved' ? 'var(--ok)' : r.status === 'Rejected' ? 'var(--alert)' : 'var(--ink)'}">${window.DS.renderRichText(r.review_note)}</div>` : '<span class="muted">No feedback yet</span>' },
           ],
           actions: [
             (r.status === 'Submitted' || r.status === 'Rejected')
@@ -1023,7 +1021,7 @@
                             <span class="cell-secondary">${fmtDT(r.submitted_at)}</span>
                           </div>
                         </td>
-                        <td><div class="cell-snippet" title="${esc(r.doing_today || '')}">${esc(r.doing_today || '—')}</div></td>
+                        <td><div class="cell-snippet" title="${esc(window.DS.plainText(r.doing_today || ''))}">${esc(window.DS.plainText(r.doing_today) || '—')}</div></td>
                         <td class="col-nowrap">
                           ${r.status === 'Approved' ? `<span class="status-pill approved">Approved</span>` :
                             r.status === 'Rejected' ? `<span class="status-pill rejected">Resubmit</span>` :
@@ -1036,7 +1034,7 @@
                           ${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending</span>'}
                         </td>
                         <td>
-                          ${r.review_note ? `<div class="cell-snippet" title="${esc(r.review_note)}">${esc(r.review_note)}</div>` : '<span class="muted small">—</span>'}
+                          ${r.review_note ? `<div class="cell-snippet" title="${esc(window.DS.plainText(r.review_note))}">${esc(window.DS.plainText(r.review_note))}</div>` : '<span class="muted small">—</span>'}
                         </td>
                         <td class="col-actions">
                           <div class="cell-actions">
@@ -1363,7 +1361,7 @@
                           <td>
                             <div class="cell-stack">
                               <span class="cell-primary-wrap">${esc(t.title)}</span>
-                              ${t.description ? `<span class="cell-snippet" title="${esc(t.description)}">${esc(t.description)}</span>` : ''}
+                              ${t.description ? `<span class="cell-snippet" title="${esc(window.DS.plainText(t.description))}">${esc(window.DS.plainText(t.description))}</span>` : ''}
                             </div>
                           </td>
                           <td class="col-nowrap"><span class="tag ${t.priority === 'Critical' || t.priority === 'High' ? 'alert' : 'muted-tag'}">${esc(t.priority || 'Medium')}</span></td>
@@ -2188,7 +2186,7 @@
           </div>
           ${stTag}
         </div>
-        ${f && f.admin_note ? `<div class="${st === 'Rejected' ? 'error-box' : 'banner'}" style="margin-bottom:14px"><div><b>Admin response:</b> ${esc(f.admin_note)}</div></div>` : ''}
+        ${f && f.admin_note ? `<div class="${st === 'Rejected' ? 'error-box' : 'banner'}" style="margin-bottom:14px"><div><b>Admin response:</b>${window.DS.renderRichText(f.admin_note)}</div></div>` : ''}
         <form data-fb="${type}" novalidate>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px">
             <div class="field"><label class="label" for="fb-sec-${type}">Unit / Area</label>
@@ -2291,13 +2289,13 @@
                             <span class="tag ${f.type === 'idea' ? 'brand' : 'alert'}">${f.type === 'idea' ? 'Idea' : 'Problem'}</span>
                             <span class="cell-primary">${esc(f.title || 'Untitled')}</span>
                           </div>
-                          <span class="cell-snippet">${esc(f.content || '')}</span>
+                          <span class="cell-snippet">${esc(window.DS.plainText(f.content || ''))}</span>
                         </div>
                       </td>
                       <td class="col-nowrap"><span class="tag muted-tag">${esc(f.section || 'General')}</span></td>
                       <td class="col-nowrap">${esc(f.periods?.label || label)}</td>
                       <td class="col-nowrap">${statusTagLocal(f.status)}</td>
-                      <td><div class="cell-snippet">${esc(f.admin_note || 'Awaiting review')}</div></td>
+                      <td><div class="cell-snippet">${esc(window.DS.plainText(f.admin_note) || 'Awaiting review')}</div></td>
                       <td class="col-actions"><button type="button" class="btn sm ghost" data-view-myfb="${f.id}">View</button></td>
                     </tr>
                   `).join('')}
@@ -2949,7 +2947,7 @@
             <div class="field"><label class="label" for="lv-s">Start date</label><input class="input" id="lv-s" type="date" required></div>
             <div class="field"><label class="label" for="lv-e">End date</label><input class="input" id="lv-e" type="date" required></div>
           </div>
-          <div class="field"><label class="label" for="lv-r">Reason</label><input class="input" id="lv-r" placeholder="Reason for time off"></div>
+          <div class="field"><label class="label" for="lv-r">Reason / description</label><textarea class="input" id="lv-r" style="min-height:78px" placeholder="Reason for time off and handover notes…"></textarea></div>
           <button class="btn primary" style="width:100%" type="submit">Submit request</button>
         </form>
       </div>
@@ -3175,7 +3173,8 @@
       sb.from('channels').select('*').order('created_at'),
       sb.from('profiles').select('id, full_name, email, access_level').eq('active', true).order('full_name'),
     ]);
-    const channelList = channels || [];
+    const legacySet = new Set(window.DS.LEGACY_DEMO_CHANNELS || ['engineering-tech', 'product-design', 'growth-marketing', 'executive-leadership']);
+    const channelList = (channels || []).filter(c => !legacySet.has(c.name));
     const memberList = people || [];
     const memberMap = Object.fromEntries(memberList.map(p => [p.id, p]));
 

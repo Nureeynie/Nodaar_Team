@@ -25,15 +25,11 @@ create table if not exists public.channels (
   created_at   timestamptz default now()
 );
 
--- Seed default Microsoft Teams-style channels
+-- Seed core workspace channels (unit channels are created automatically per unit)
 insert into public.channels (name, display_name, description, icon, is_private)
 values
   ('announcements', 'Announcements & All-Hands', 'Company-wide official announcements, policy updates, and executive briefings.', '📢', false),
-  ('general', 'General Workspace', 'General team discussions, cross-functional questions, and daily operations.', '💬', false),
-  ('engineering-tech', 'Engineering & Tech', 'Technical architecture, sprint deliverable reviews, Supabase schemas, and bugs.', '💻', true),
-  ('product-design', 'Product & UI-UX Design', 'Design systems, Figma decks, user research, and product feature specs.', '🎨', true),
-  ('growth-marketing', 'Growth & Marketing', 'Brand campaigns, pitch proposals, social assets, and client partnerships.', '🚀', true),
-  ('executive-leadership', 'Executive Leadership', 'Confidential founder directives, financial models, and strategic OKRs.', '🔒', true)
+  ('general', 'General Workspace', 'General team discussions, cross-functional questions, and daily operations.', '💬', false)
 on conflict (name) do nothing;
 
 alter table public.channels enable row level security;

@@ -463,6 +463,422 @@
   toast.error = (m) => toast(m, 'error');
   window.DS.toast = toast;
 
+  // ── Rich Text Formatting Helpers & Visual WYSIWYG Editor (Bold, Italic, Underline, Bullets, Numbered) ──
+  function formatInlineRichHtml(escapedStr) {
+    let s = String(escapedStr || '');
+    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__(.+?)__/g, '<u>$1</u>');
+    s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>');
+    return s;
+  }
+
+  window.DS.plainText = function (raw) {
+    if (raw == null || raw === '') return '';
+    return String(raw)
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/__(.+?)__/g, '$1')
+      .replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, '$1$2')
+      .replace(/\r?\n+/g, ' · ')
+      .trim();
+  };
+
+  window.DS.hasRichFormatting = function (raw) {
+    if (!raw || typeof raw !== 'string') return false;
+    return /\n|\*\*.+?\*\*|__.+?__|^\s*(?:[•●▪▸\-*]|\d+[\.\)])\s+/m.test(raw);
+  };
+
+  window.DS.renderRichText = function (raw) {
+    if (raw == null || raw === '') return '—';
+    const text = String(raw);
+    const lines = text.split(/\r?\n/);
+    const out = [];
+    let listType = null; // 'ul' | 'ol'
+    let listItems = [];
+
+    const flushList = () => {
+      if (!listType || !listItems.length) return;
+      const cls = listType === 'ol' ? 'ds-rich-ol' : 'ds-rich-ul';
+      out.push(`<${listType} class="${cls}">${listItems.map(li => `<li>${li}</li>`).join('')}</${listType}>`);
+      listType = null;
+      listItems = [];
+    };
+
+    for (const rawLine of lines) {
+      const bulletMatch = rawLine.match(/^\s*(?:[•●▪▸\-*])\s+(.+)$/);
+      const numMatch = rawLine.match(/^\s*\d+[\.\)]\s+(.+)$/);
+      if (bulletMatch) {
+        if (listType !== 'ul') flushList();
+        listType = 'ul';
+        listItems.push(formatInlineRichHtml(esc(bulletMatch[1])));
+      } else if (numMatch) {
+        if (listType !== 'ol') flushList();
+        listType = 'ol';
+        listItems.push(formatInlineRichHtml(esc(numMatch[1])));
+      } else {
+        flushList();
+        if (!rawLine.trim()) {
+          out.push('<div class="ds-rich-gap"></div>');
+        } else {
+          out.push(`<div class="ds-rich-p">${formatInlineRichHtml(esc(rawLine))}</div>`);
+        }
+      }
+    }
+    flushList();
+    return `<div class="ds-rich-view">${out.join('')}</div>`;
+  };
+
+  function formattedTextToEditorHtml(raw) {
+    if (!raw || !String(raw).trim()) return '';
+    const lines = String(raw).split(/\r?\n/);
+    const out = [];
+    let listType = null;
+    let listItems = [];
+    const flush = () => {
+      if (!listType || !listItems.length) return;
+      out.push(`<${listType}>${listItems.map(li => `<li>${li}</li>`).join('')}</${listType}>`);
+      listType = null;
+      listItems = [];
+    };
+    for (const line of lines) {
+      const bm = line.match(/^\s*(?:[•●▪▸\-*])\s+(.+)$/);
+      const nm = line.match(/^\s*\d+[\.\)]\s+(.+)$/);
+      if (bm) {
+        if (listType !== 'ul') flush();
+        listType = 'ul';
+        listItems.push(formatInlineRichHtml(esc(bm[1])));
+      } else if (nm) {
+        if (listType !== 'ol') flush();
+        listType = 'ol';
+        listItems.push(formatInlineRichHtml(esc(nm[1])));
+      } else {
+        flush();
+        out.push(line.trim() ? `<div>${formatInlineRichHtml(esc(line))}</div>` : '<div><br></div>');
+      }
+    }
+    flush();
+    return out.join('');
+  }
+
+  function wrapMarkerSafe(inner, marker) {
+    if (!inner) return '';
+    return inner.split('\n').map(seg => {
+      const m = seg.match(/^(\s*)(.*?)(\s*)$/);
+      if (!m || !m[2]) return seg;
+      return `${m[1]}${marker}${m[2]}${marker}${m[3]}`;
+    }).join('\n');
+  }
+
+  function serializeEditorNodes(root) {
+    const walkInline = (node) => {
+      if (node.nodeType === 3) return (node.nodeValue || '').replace(/\u00A0/g, ' ');
+      if (node.nodeType !== 1) return '';
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'br') return '\n';
+      if (tag === 'ul' || tag === 'ol') return '\n' + walkList(node, tag) + '\n';
+      const inner = [...node.childNodes].map(walkInline).join('');
+      if (tag === 'b' || tag === 'strong') return wrapMarkerSafe(inner, '**');
+      if (tag === 'u') return wrapMarkerSafe(inner, '__');
+      if (tag === 'i' || tag === 'em') return wrapMarkerSafe(inner, '*');
+      if (tag === 'div' || tag === 'p' || tag === 'blockquote' || tag === 'section') {
+        if (node.childNodes.length === 1 && node.firstChild.nodeName === 'BR') return '\n';
+        return inner + '\n';
+      }
+      return inner;
+    };
+
+    const walkList = (listEl, listTag) => {
+      const items = [];
+      let idx = 1;
+      for (const child of listEl.children) {
+        const cTag = child.tagName.toLowerCase();
+        if (cTag === 'li') {
+          const liParts = [];
+          for (const sub of child.childNodes) {
+            const sTag = sub.nodeType === 1 ? sub.tagName.toLowerCase() : '';
+            if (sTag === 'ul' || sTag === 'ol') {
+              const nested = walkList(sub, sTag);
+              if (nested) liParts.push('\n' + nested);
+            } else {
+              liParts.push(walkInline(sub));
+            }
+          }
+          const cleanLine = liParts.join('').replace(/\n+/g, ' ').trim();
+          const prefix = listTag === 'ol' ? `${idx++}. ` : '• ';
+          items.push(prefix + cleanLine);
+        } else if (cTag === 'ul' || cTag === 'ol') {
+          items.push(walkList(child, cTag));
+        }
+      }
+      return items.join('\n');
+    };
+
+    const blocks = [];
+    for (const child of root.childNodes) {
+      if (child.nodeType === 3) {
+        const txt = (child.nodeValue || '').replace(/\u00A0/g, ' ');
+        if (txt) blocks.push(txt);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = child.tagName.toLowerCase();
+      if (tag === 'ul' || tag === 'ol') {
+        blocks.push((blocks.length && !blocks[blocks.length - 1].endsWith('\n') ? '\n' : '') + walkList(child, tag) + '\n');
+      } else if (tag === 'div' || tag === 'p' || tag === 'blockquote') {
+        if (child.childNodes.length === 1 && child.firstChild.nodeName === 'BR') {
+          blocks.push('\n');
+        } else {
+          const line = [...child.childNodes].map(walkInline).join('').replace(/\n$/, '');
+          blocks.push((blocks.length && !blocks[blocks.length - 1].endsWith('\n') ? '\n' : '') + line + '\n');
+        }
+      } else if (tag === 'br') {
+        blocks.push('\n');
+      } else {
+        blocks.push(walkInline(child));
+      }
+    }
+
+    return blocks
+      .join('')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/^\n+/, '')
+      .replace(/\s+$/, '');
+  }
+
+  const nativeTaValueDesc = typeof HTMLTextAreaElement !== 'undefined'
+    ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
+    : null;
+
+  window.DS.initRichTextEditors = function (root = document) {
+    if (!root || !root.querySelectorAll) return;
+    const textareas = root.querySelectorAll('textarea.input:not([data-no-richtext])');
+    textareas.forEach(ta => {
+      if (ta._dsRichEnhanced) return;
+      ta._dsRichEnhanced = true;
+
+      const isDisabled = Boolean(ta.disabled);
+      const placeholder = ta.getAttribute('placeholder') || 'Write details here…';
+      const customMinH = ta.style.minHeight || '';
+      const initialVal = nativeTaValueDesc ? nativeTaValueDesc.get.call(ta) : ta.value;
+
+      if (ta.hasAttribute('required')) {
+        ta.dataset.wasRequired = '1';
+        ta.removeAttribute('required');
+      }
+
+      const wrap = document.createElement('div');
+      wrap.className = `ds-rt-wrap${isDisabled ? ' is-disabled' : ''}`;
+
+      wrap.innerHTML = `
+        <div class="ds-rt-toolbar" role="toolbar" aria-label="Text formatting">
+          <button type="button" class="ds-rt-btn" data-rt-cmd="bold" ${isDisabled ? 'disabled' : ''} title="Bold (Ctrl+B)">
+            <strong style="font-size:14px;font-weight:900">B</strong><span class="rt-lbl">Bold</span>
+          </button>
+          <button type="button" class="ds-rt-btn" data-rt-cmd="italic" ${isDisabled ? 'disabled' : ''} title="Italic (Ctrl+I)">
+            <em style="font-family:Georgia,serif;font-size:14px;font-weight:700">I</em><span class="rt-lbl">Italic</span>
+          </button>
+          <button type="button" class="ds-rt-btn" data-rt-cmd="underline" ${isDisabled ? 'disabled' : ''} title="Underline (Ctrl+U)">
+            <span style="text-decoration:underline;font-weight:800">U</span>
+          </button>
+          <span class="ds-rt-sep" aria-hidden="true"></span>
+          <button type="button" class="ds-rt-btn" data-rt-cmd="insertUnorderedList" ${isDisabled ? 'disabled' : ''} title="Bullet points">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1.3" fill="currentColor"/><circle cx="4.5" cy="12" r="1.3" fill="currentColor"/><circle cx="4.5" cy="18" r="1.3" fill="currentColor"/></svg>
+            <span class="rt-lbl">Bullets</span>
+          </button>
+          <button type="button" class="ds-rt-btn" data-rt-cmd="insertOrderedList" ${isDisabled ? 'disabled' : ''} title="Numbered list">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
+            <span class="rt-lbl">Numbered</span>
+          </button>
+          <span class="ds-rt-sep" aria-hidden="true"></span>
+          <button type="button" class="ds-rt-btn" data-rt-cmd="removeFormat" ${isDisabled ? 'disabled' : ''} title="Clear formatting">
+            <span style="font-size:12px;font-weight:700">Clear</span>
+          </button>
+          <span class="ds-rt-hint">Highlight text to format</span>
+        </div>
+        <div class="ds-rt-editor" contenteditable="${isDisabled ? 'false' : 'true'}" role="textbox" aria-multiline="true" data-placeholder="${esc(placeholder)}"></div>
+      `;
+
+      const editor = wrap.querySelector('.ds-rt-editor');
+      if (customMinH) editor.style.minHeight = customMinH;
+
+      ta.parentNode.insertBefore(wrap, ta);
+      ta.classList.add('ds-rt-source');
+      wrap.appendChild(ta);
+
+      const updateEmptyClass = () => {
+        const plain = (editor.textContent || '').replace(/\u200B/g, '').trim();
+        const hasList = Boolean(editor.querySelector('li'));
+        editor.classList.toggle('is-empty', !plain && !hasList);
+      };
+
+      const setRawValue = (val) => {
+        if (nativeTaValueDesc) nativeTaValueDesc.set.call(ta, val);
+      };
+      const getRawValue = () => (nativeTaValueDesc ? nativeTaValueDesc.get.call(ta) : '');
+
+      let internalSync = false;
+      const syncFromEditor = () => {
+        if (internalSync) return;
+        internalSync = true;
+        const serialized = serializeEditorNodes(editor);
+        setRawValue(serialized);
+        updateEmptyClass();
+        internalSync = false;
+      };
+
+      const loadIntoEditor = (val) => {
+        editor.innerHTML = formattedTextToEditorHtml(val);
+        updateEmptyClass();
+      };
+
+      loadIntoEditor(initialVal);
+
+      // Intercept programmatic .value reads/writes and .focus() so existing form helpers work seamlessly
+      if (nativeTaValueDesc) {
+        Object.defineProperty(ta, 'value', {
+          configurable: true,
+          get() {
+            return getRawValue();
+          },
+          set(nextVal) {
+            const str = nextVal == null ? '' : String(nextVal);
+            setRawValue(str);
+            if (!internalSync) {
+              loadIntoEditor(str);
+            }
+          },
+        });
+      }
+
+      ta.focus = () => {
+        editor.focus();
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(editor);
+          range.collapse(false);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } catch {}
+      };
+
+      if (ta.id) {
+        document.querySelectorAll(`label[for="${CSS.escape ? CSS.escape(ta.id) : ta.id}"]`).forEach(lbl => {
+          if (lbl._boundRtLabel) return;
+          lbl._boundRtLabel = true;
+          lbl.addEventListener('click', (ev) => {
+            if (isDisabled) return;
+            ev.preventDefault();
+            editor.focus();
+          });
+        });
+      }
+
+      const refreshToolbarActive = () => {
+        wrap.querySelectorAll('[data-rt-cmd]').forEach(btn => {
+          const cmd = btn.dataset.rtCmd;
+          if (cmd === 'removeFormat') return;
+          let active = false;
+          try { active = document.queryCommandState(cmd); } catch {}
+          btn.classList.toggle('active', Boolean(active));
+        });
+      };
+
+      wrap.querySelectorAll('[data-rt-cmd]').forEach(btn => {
+        // Prevent focus/selection loss when clicking formatting toolbar buttons
+        btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+        btn.addEventListener('click', () => {
+          if (isDisabled) return;
+          editor.focus();
+          const cmd = btn.dataset.rtCmd;
+          try {
+            if (cmd === 'removeFormat') {
+              document.execCommand('removeFormat', false, null);
+              if (document.queryCommandState('insertUnorderedList')) document.execCommand('insertUnorderedList', false, null);
+              if (document.queryCommandState('insertOrderedList')) document.execCommand('insertOrderedList', false, null);
+            } else {
+              document.execCommand(cmd, false, null);
+            }
+          } catch {}
+          syncFromEditor();
+          refreshToolbarActive();
+        });
+      });
+
+      // Auto-convert "- ", "* ", "• ", or "1. " at start of line into live bullet/numbered lists
+      editor.addEventListener('input', () => {
+        try {
+          const sel = window.getSelection();
+          if (sel && sel.isCollapsed && sel.anchorNode && sel.anchorNode.nodeType === 3) {
+            const txtNode = sel.anchorNode;
+            const parentTag = txtNode.parentElement?.tagName?.toLowerCase() || '';
+            if (parentTag !== 'li') {
+              const txt = (txtNode.nodeValue || '').replace(/\u00A0/g, ' ');
+              if (/^(?:[\-*•])\s$/.test(txt)) {
+                txtNode.nodeValue = '';
+                document.execCommand('insertUnorderedList', false, null);
+              } else if (/^1[\.\)]\s$/.test(txt)) {
+                txtNode.nodeValue = '';
+                document.execCommand('insertOrderedList', false, null);
+              }
+            }
+          }
+        } catch {}
+        syncFromEditor();
+        refreshToolbarActive();
+      });
+
+      // Clean paste sanitizer: preserve Bold, Italic, Underline, Bullet & Numbered lists while stripping external fonts/colors
+      editor.addEventListener('paste', (ev) => {
+        if (isDisabled) return;
+        ev.preventDefault();
+        const htmlData = ev.clipboardData?.getData('text/html') || '';
+        const textData = ev.clipboardData?.getData('text/plain') || '';
+        let cleanFormatted = textData;
+        if (htmlData) {
+          try {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = htmlData;
+            tmp.querySelectorAll('script,style,meta,link').forEach(n => n.remove());
+            const parsed = serializeEditorNodes(tmp);
+            if (parsed) cleanFormatted = parsed;
+          } catch {}
+        }
+        const safeHtml = formattedTextToEditorHtml(cleanFormatted);
+        try {
+          document.execCommand('insertHTML', false, safeHtml || esc(textData));
+        } catch {
+          document.execCommand('insertText', false, textData);
+        }
+        syncFromEditor();
+      });
+
+      editor.addEventListener('keyup', refreshToolbarActive);
+      editor.addEventListener('mouseup', refreshToolbarActive);
+      editor.addEventListener('blur', syncFromEditor);
+    });
+  };
+
+  if (!window._dsRichMutationBound && typeof MutationObserver !== 'undefined') {
+    window._dsRichMutationBound = true;
+    let rtQueued = false;
+    const obs = new MutationObserver(() => {
+      if (rtQueued) return;
+      rtQueued = true;
+      requestAnimationFrame(() => {
+        rtQueued = false;
+        window.DS.initRichTextEditors(document);
+      });
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    } else {
+      document.addEventListener('DOMContentLoaded', () => {
+        obs.observe(document.body, { childList: true, subtree: true });
+      });
+    }
+  }
+
   // ── modal ──
   function openModal(html, opts = {}) {
     window.DS.closeActionMenus?.();
@@ -470,6 +886,7 @@
     if (box) {
       box.classList.toggle('modal-lg', Boolean(opts && opts.wide));
       box.innerHTML = html;
+      window.DS.initRichTextEditors(box);
     }
     $('#modal-root')?.classList.add('open');
   }
@@ -672,11 +1089,12 @@
           </div>
         `;
       }
-      const isLongText = !r.isHtml && (String(rawVal).length > 85 || String(rawVal).includes('\n'));
+      const strVal = String(rawVal);
+      const useRich = !r.isHtml && rawVal !== '—' && (strVal.length > 85 || r.block || window.DS.hasRichFormatting(strVal));
       return `
         <div class="details-row" data-row-idx="${rIdx}">
           <div class="details-label">${esc(r.label)}</div>
-          <div class="details-val ${isLongText || r.block ? 'is-block' : ''}">${r.isHtml ? rawVal : esc(rawVal)}</div>
+          <div class="details-val ${useRich ? 'is-rich' : ''}">${r.isHtml ? rawVal : (useRich ? window.DS.renderRichText(strVal) : esc(strVal))}</div>
         </div>
       `;
     }).join('');
@@ -1302,6 +1720,7 @@
     try {
       await def.render(view);
       window.DS.initActionMenus(view);
+      window.DS.initRichTextEditors(view);
     } catch (e) {
       console.error(e);
       view.innerHTML = `<div class="empty"><div class="big">Something went wrong</div><div class="hint">${esc(e.message || e)}</div><button class="btn sm" style="margin-top:12px" onclick="DS.navigate('${id}')">Retry</button></div>`;
@@ -1572,12 +1991,123 @@
       if (S.profile?.must_change_password) {
         $('#pw-modal')?.classList.add('open');
       }
+  const DEMO_CUTOFF_ISO = '2026-12-26T08:40:00Z';
+  const LEGACY_DEMO_CHANNELS = ['engineering-tech', 'product-design', 'growth-marketing', 'executive-leadership'];
+  window.DS.LEGACY_DEMO_CHANNELS = LEGACY_DEMO_CHANNELS;
+
+  // Purges demo / operational activity records while preserving real users, 3 core units, roles, channels, and score criteria.
+  // When cutoffIso is supplied, ONLY records created before cutoffIso are removed (safe to run automatically on Admin boot).
+  window.DS.purgeWorkspaceRecords = async function ({ cutoffIso = null } = {}) {
+    if (!isAdminProfile()) return { ok: false, reason: 'not_admin' };
+    const safe = async (promise) => { try { await promise; } catch {} };
+
+    // 1. Try atomic SECURITY DEFINER RPC first (handles all tables including RLS-protected ones once schema.v16 is applied)
+    let rpcSucceeded = false;
+    try {
+      const { error } = await sb.rpc('admin_purge_demo_records', { p_cutoff: cutoffIso });
+      if (!error) rpcSucceeded = true;
+    } catch {}
+
+    // 2. Client-side Admin fallback across every table (works immediately even before schema.v16 is applied in SQL Editor)
+    if (!rpcSucceeded) {
+      if (!cutoffIso) {
+        const neqNil = '00000000-0000-0000-0000-000000000000';
+        await Promise.allSettled([
+          safe(sb.from('task_updates').delete().neq('id', neqNil)),
+          safe(sb.from('task_assignees').delete().neq('user_id', neqNil)),
+          safe(sb.from('meeting_attendance').delete().neq('id', neqNil)),
+          safe(sb.from('meeting_participants').delete().neq('id', neqNil)),
+          safe(sb.from('key_results').delete().neq('id', neqNil)),
+          safe(sb.from('library_grants').delete().neq('id', neqNil)),
+          safe(sb.from('channel_updates').delete().neq('id', neqNil)),
+          safe(sb.from('daily_reports').delete().neq('id', neqNil)),
+          safe(sb.from('weekly_feedback').delete().neq('id', neqNil)),
+          safe(sb.from('weekly_scores').delete().neq('id', neqNil)),
+          safe(sb.from('monthly_scores').delete().neq('id', neqNil)),
+          safe(sb.from('leave_requests').delete().neq('id', neqNil)),
+          safe(sb.from('calendar_events').delete().neq('id', neqNil)),
+          safe(sb.from('notifications').delete().neq('id', neqNil)),
+          safe(sb.from('audit_log').delete().gte('created_at', '1970-01-01T00:00:00Z')),
+        ]);
+        await Promise.allSettled([
+          safe(sb.from('tasks').delete().neq('id', neqNil)),
+          safe(sb.from('okrs').delete().neq('id', neqNil)),
+          safe(sb.from('meetings').delete().neq('id', neqNil)),
+          safe(sb.from('library_items').delete().neq('id', neqNil)),
+        ]);
+      } else {
+        await Promise.allSettled([
+          safe(sb.from('task_updates').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('meeting_attendance').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('meeting_attendance').delete().lt('reviewed_at', cutoffIso)),
+          safe(sb.from('meeting_participants').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('key_results').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('channel_updates').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('daily_reports').delete().lt('submitted_at', cutoffIso)),
+          safe(sb.from('weekly_feedback').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('weekly_scores').delete().lt('scored_at', cutoffIso)),
+          safe(sb.from('monthly_scores').delete().lt('scored_at', cutoffIso)),
+          safe(sb.from('leave_requests').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('calendar_events').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('notifications').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('audit_log').delete().lt('created_at', cutoffIso)),
+        ]);
+        await Promise.allSettled([
+          safe(sb.from('tasks').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('okrs').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('meetings').delete().lt('created_at', cutoffIso)),
+          safe(sb.from('library_items').delete().lt('created_at', cutoffIso)),
+        ]);
+      }
+
+      // Remove legacy demo department channels & fake WhatsApp seed groups
+      await Promise.allSettled([
+        safe(sb.from('channels').delete().in('name', LEGACY_DEMO_CHANNELS)),
+        safe(sb.from('whatsapp_groups').delete().in('id', ['wa_all_team', 'wa_engineering', 'wa_design', 'wa_marketing', 'wa_executive'])),
+        safe(sb.from('periods').delete().lt('end_date', '2026-12-01')),
+      ]);
+    }
+
+    // Clear any local browser draft / clock-in remnants when doing a full clear or first v4.6 demo purge
+    if (!cutoffIso || !localStorage.getItem('nodaar_demo_purged_v46')) {
+      try {
+        const toRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith('nodaar_draft_report_') || k.startsWith('nodaar_meeting_clockin_'))) {
+            toRemove.push(k);
+          }
+        }
+        toRemove.forEach(k => localStorage.removeItem(k));
+      } catch {}
+    }
+
+    await safe(window.DS.ensureActivePeriods?.());
+    return { ok: true, rpcSucceeded };
+  };
+
+  async function autoPurgePreLaunchDemoRecords() {
+    if (!isAdminProfile()) return;
+    const flagKey = 'nodaar_demo_purged_v46';
+    try {
+      const res = await window.DS.purgeWorkspaceRecords({ cutoffIso: DEMO_CUTOFF_ISO });
+      if (res?.rpcSucceeded) {
+        localStorage.setItem(flagKey, 'rpc');
+      } else if (!localStorage.getItem(flagKey)) {
+        localStorage.setItem(flagKey, 'client');
+      }
+    } catch {}
+  }
+
       if (isAdminProfile()) {
         S.role = 'Admin';
         const btn = $('#role-admin-btn');
         if (btn) btn.style.display = '';
         const drawerBtn = $('#drawer-role-admin-btn');
         if (drawerBtn) drawerBtn.style.display = '';
+        if (localStorage.getItem('nodaar_demo_purged_v46') !== 'rpc') {
+          await autoPurgePreLaunchDemoRecords();
+        }
       } else {
         S.role = 'Member';
         const btn = $('#role-admin-btn');

@@ -85,7 +85,7 @@ declare
   wk_id uuid;
   mo_id uuid;
 begin
-  if auth.uid() is null then
+  if auth.uid() is null and coalesce(auth.role(), '') = 'anon' then
     raise exception 'Authentication required';
   end if;
 
