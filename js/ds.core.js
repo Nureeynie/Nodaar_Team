@@ -1554,8 +1554,16 @@
       const el = $(sel);
       if (!el) return;
       el.innerHTML = html;
+      el.setAttribute('data-tip', `${name} · My Profile`);
+      el.setAttribute('title', `${name} (${S.profile?.access_level || 'Member'})`);
       el.classList.toggle('hidden', !S.user);
+      if (sel === '#sidebar-user' && !el._boundUserProfile) {
+        el._boundUserProfile = true;
+        el.style.cursor = 'pointer';
+        el.addEventListener('click', () => navigate('profile'));
+      }
     });
+    $('#sidebar-role-block')?.classList.toggle('is-member-only', !isAdminProfile());
   }
 
   function renderNav() {
@@ -1565,7 +1573,7 @@
     const items = isAdmin() ? NAV.admin : NAV.member;
     const navHtml = items.map(it => it.group
       ? `<div class="nav-group-label">${it.group}</div>`
-      : `<button class="nav-btn ${S.route === it.id ? 'active' : ''}" data-route="${it.id}" type="button" aria-current="${S.route === it.id ? 'page' : 'false'}">${window.DS.icons[it.icon]}<span>${it.label}</span>${it.badge ? `<span class="nav-badge ${it.badgeClass || ''} hidden" data-nav-badge="${it.badge}" id="nav-${it.badge}"></span>` : ''}</button>`
+      : `<button class="nav-btn ${S.route === it.id ? 'active' : ''}" data-route="${it.id}" data-tip="${esc(it.label)}" title="${esc(it.label)}" type="button" aria-current="${S.route === it.id ? 'page' : 'false'}">${window.DS.icons[it.icon]}<span>${it.label}</span>${it.badge ? `<span class="nav-badge ${it.badgeClass || ''} hidden" data-nav-badge="${it.badge}" id="nav-${it.badge}"></span>` : ''}</button>`
     ).join('');
 
     if (nav) {
@@ -1940,6 +1948,84 @@
     $('#nav-logout')?.addEventListener('click', () => signOut());
     $('#nav-profile')?.addEventListener('click', () => navigate('profile'));
     $('#nav-notif')?.addEventListener('click', () => navigate('notifications'));
+    initSidebarCollapse();
+  }
+
+  // ── Desktop Collapsible Sidebar + Floating Tooltips ──
+  const SIDEBAR_STORAGE_KEY = 'nodaar_sidebar_collapsed';
+  function applySidebarCollapsedState(collapsed) {
+    const isCol = Boolean(collapsed);
+    document.body.classList.toggle('sidebar-collapsed', isCol);
+    const btn = $('#sidebar-collapse-btn');
+    if (btn) {
+      const lbl = isCol ? 'Expand sidebar' : 'Collapse sidebar';
+      btn.setAttribute('aria-expanded', String(!isCol));
+      btn.setAttribute('aria-label', lbl);
+      btn.setAttribute('data-tip', lbl);
+      btn.setAttribute('title', lbl);
+    }
+    if (!isCol) {
+      $('#ds-side-tooltip')?.classList.add('hidden');
+    }
+  }
+
+  window.DS.toggleSidebar = function (forceState) {
+    const next = typeof forceState === 'boolean'
+      ? forceState
+      : !document.body.classList.contains('sidebar-collapsed');
+    applySidebarCollapsedState(next);
+    try { localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0'); } catch {}
+  };
+
+  let sidebarCollapseBound = false;
+  function initSidebarCollapse() {
+    let initialCollapsed = false;
+    try { initialCollapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'; } catch {}
+    applySidebarCollapsedState(initialCollapsed);
+
+    if (sidebarCollapseBound) return;
+    sidebarCollapseBound = true;
+
+    $('#sidebar-collapse-btn')?.addEventListener('click', () => {
+      window.DS.toggleSidebar();
+    });
+
+    // Floating unclipped tooltip when sidebar is collapsed
+    let tipEl = $('#ds-side-tooltip');
+    if (!tipEl) {
+      tipEl = document.createElement('div');
+      tipEl.id = 'ds-side-tooltip';
+      tipEl.className = 'ds-side-tooltip hidden';
+      tipEl.setAttribute('role', 'tooltip');
+      document.body.appendChild(tipEl);
+    }
+
+    const sideEl = $('#ds-sidebar');
+    const hideTip = () => tipEl?.classList.add('hidden');
+
+    sideEl?.addEventListener('mouseover', (e) => {
+      if (!document.body.classList.contains('sidebar-collapsed') || window.innerWidth <= 900) {
+        hideTip();
+        return;
+      }
+      const target = e.target.closest('[data-tip]');
+      if (!target || !sideEl.contains(target)) {
+        hideTip();
+        return;
+      }
+      const text = target.getAttribute('data-tip');
+      if (!text) { hideTip(); return; }
+      tipEl.textContent = text;
+      tipEl.classList.remove('hidden');
+      const rect = target.getBoundingClientRect();
+      const tRect = tipEl.getBoundingClientRect();
+      const top = Math.max(8, Math.min(window.innerHeight - tRect.height - 8, rect.top + (rect.height - tRect.height) / 2));
+      tipEl.style.left = `${Math.round(rect.right + 10)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
+    });
+    sideEl?.addEventListener('mouseleave', hideTip);
+    sideEl?.addEventListener('scroll', hideTip, { passive: true });
+    sideEl?.addEventListener('click', hideTip);
   }
 
   let isBooting = false;
