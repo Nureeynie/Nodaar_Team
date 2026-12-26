@@ -756,14 +756,18 @@
       const dl = (settings?.daily_report_deadline || '18:00:00').slice(0, 5);
       const editable = !existing || existing.status === 'Submitted' || existing.status === 'Rejected';
       let recordsPage = 1;
+      let recQuery = '';
+      let recStatus = '';
+      let recMonth = '';
+      let recSort = 'newest';
       const myRecords = records || [];
+      const recMonths = [...new Set(myRecords.map(r => (r.report_date || '').slice(0, 7)).filter(Boolean))].sort().reverse();
       const prevReport = myRecords.find(r => r.report_date < date);
       const doneTasksList = (myTasks || []).filter(t => String(t.status || '').toLowerCase() === 'done');
       const openTasksList = (myTasks || []).filter(t => String(t.status || '').toLowerCase() !== 'done');
       let selectedMood = existing?.mood || (draft ? draft.mood : 4) || 4;
 
       function renderReportView() {
-        const pg = window.DS.paginate(myRecords, recordsPage, 25);
         const initDone = existing?.did_yesterday || (draft ? draft.did_yesterday : '') || '';
         const initPlan = existing?.doing_today || (draft ? draft.doing_today : '') || '';
         const initBlock = existing?.blockers || (draft ? draft.blockers : '') || '';
@@ -864,87 +868,219 @@
             <div class="card-head">
               <div>
                 <h3>My submission records</h3>
-                <p class="small muted" style="margin-top:2px">All historical daily scrum submissions, scores and admin feedback</p>
+                <p class="small muted" id="dr-rec-sub" style="margin-top:2px">All historical daily scrum submissions, scores and admin feedback</p>
               </div>
-              <span class="tag muted-tag">${pg.curPage} / ${pg.totalPages}</span>
+              <span class="tag muted-tag" id="dr-rec-pgtag">Page 1 of 1</span>
             </div>
-            ${pg.items.length ? `
-              <div class="table-shell">
-                <div class="table-wrap">
-                  <table class="ds ds-wide">
-                    <thead>
-                      <tr>
-                        <th>Report Date</th>
-                        <th>Today's Plan</th>
-                        <th>Status</th>
-                        <th>Timing</th>
-                        <th>Score</th>
-                        <th>Admin Feedback</th>
-                        <th class="col-actions">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${pg.items.map(r => {
-                        const actions = [
-                          { label: 'View full report', icon: window.DS.icons.eye, attrs: `data-view-rep="${r.id}"` },
-                          (r.status === 'Submitted' || r.status === 'Rejected')
-                            ? { label: 'Edit in form', icon: window.DS.icons.edit, attrs: `data-fill-rep="${r.id}"` }
-                            : null,
-                          r.evidence_url ? { label: 'Open evidence link', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(r.evidence_url)}', '_blank')"` } : null,
-                          isAdmin() ? { divider: true } : null,
-                          isAdmin() ? { label: 'Delete record', icon: window.DS.icons.trash, isAlert: true, attrs: `data-del-rep="${r.id}"` } : null,
-                        ];
-                        return `
-                          <tr>
-                            <td class="col-nowrap">
-                              <div class="cell-stack">
-                                <span class="cell-primary">${fmtD(r.report_date)}</span>
-                                <span class="cell-secondary">${fmtDT(r.submitted_at)}</span>
-                              </div>
-                            </td>
-                            <td><div class="cell-snippet" title="${esc(r.doing_today || '')}">${esc(r.doing_today || '—')}</div></td>
-                            <td class="col-nowrap">
-                              ${r.status === 'Approved' ? `<span class="status-pill approved">Approved</span>` :
-                                r.status === 'Rejected' ? `<span class="status-pill rejected">Resubmit</span>` :
-                                `<span class="status-pill submitted">${esc(r.status)}</span>`}
-                            </td>
-                            <td class="col-nowrap">
-                              ${r.is_late ? `<span class="tag alert">Late by ${r.late_minutes}m</span>` : '<span class="tag ok">On time</span>'}
-                            </td>
-                            <td class="col-nowrap">
-                              ${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending</span>'}
-                            </td>
-                            <td>
-                              ${r.review_note ? `<div class="cell-snippet" title="${esc(r.review_note)}">${esc(r.review_note)}</div>` : '<span class="muted small">—</span>'}
-                            </td>
-                            <td class="col-actions">
-                              <div class="cell-actions">
-                                <button type="button" class="btn sm ghost" data-view-rep="${r.id}">View</button>
-                                ${window.DS.renderActionMenu(actions)}
-                              </div>
-                            </td>
-                          </tr>
-                        `;
-                      }).join('')}
-                    </tbody>
-                  </table>
-                </div>
-                ${pg.renderBar('records')}
+            ${myRecords.length ? `
+              <div class="record-filters">
+                <input class="input rf-search" id="dr-rec-q" type="search" placeholder="Search plan, yesterday, blockers, feedback…" aria-label="Search submission records">
+                <select class="input rf-select" id="dr-rec-status" aria-label="Filter by status">
+                  <option value="">All statuses</option>
+                  <option value="Approved">Approved</option>
+                  <option value="Submitted">Pending review</option>
+                  <option value="Rejected">Needs resubmit</option>
+                  <option value="late">Late submissions</option>
+                </select>
+                <select class="input rf-select" id="dr-rec-month" aria-label="Filter by month">
+                  <option value="">All months</option>
+                  ${recMonths.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}
+                </select>
+                <select class="input rf-select" id="dr-rec-sort" aria-label="Sort records">
+                  <option value="newest">Sort: Newest first</option>
+                  <option value="oldest">Sort: Oldest first</option>
+                  <option value="score_desc">Sort: Highest score</option>
+                  <option value="score_asc">Sort: Lowest score</option>
+                </select>
+                <button type="button" class="btn sm ghost rf-reset hidden" id="dr-rec-reset">Reset</button>
               </div>
-            ` : `<div class="empty"><div class="big">No submission records yet</div><div class="hint">Your daily scrum records will appear here as you submit them.</div></div>`}
+            ` : ''}
+            <div id="dr-records-body"></div>
           </div>
         `;
 
         $('#dl-tag') && ($('#dl-tag').textContent = dl);
         bindReportHandlers();
-        window.DS.initActionMenus(v);
-        window.DS.bindPagination(v, (p) => {
+        renderRecordsBody();
+      }
+
+      const fillReportForm = (r) => {
+        $('#dr-done').value = r.did_yesterday || '';
+        $('#dr-plan').value = r.doing_today || '';
+        $('#dr-block').value = r.blockers || '';
+        $('#dr-ev').value = r.evidence_url || '';
+        $('#dr-done').focus();
+        toast('Loaded report into form.');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+
+      const deleteReportById = async (repId, btnEl) => {
+        const ok = await window.DS.confirmModal({
+          title: 'Delete daily report',
+          message: 'Are you sure you want to permanently delete this daily report submission?',
+          confirmLabel: 'Delete report',
+          isAlert: true,
+        });
+        if (!ok) return;
+        if (btnEl) btnEl.disabled = true;
+        const { error } = await sb.from('daily_reports').delete().eq('id', repId);
+        if (error) { toast(error.message, true); if (btnEl) btnEl.disabled = false; return; }
+        toast('✓ Report deleted');
+        window.DS.navigate('report');
+      };
+
+      const openReportModal = (repId) => {
+        const r = myRecords.find(item => item.id === repId);
+        if (!r) return;
+        window.DS.showDetailsModal({
+          title: `Daily Scrum — ${fmtD(r.report_date)}`,
+          subtitle: `Submitted ${fmtDT(r.submitted_at)}${r.is_late ? ` · Late by ${r.late_minutes}m` : ''}`,
+          badgeHtml: r.status === 'Approved' ? '<span class="status-pill approved">✓ Approved</span>' :
+                     r.status === 'Rejected' ? '<span class="status-pill rejected">✕ Resubmit</span>' :
+                     `<span class="status-pill submitted">⏳ ${esc(r.status)}</span>`,
+          rows: [
+            { label: 'Report date', value: fmtD(r.report_date) },
+            { label: 'Status', value: r.status },
+            { label: 'Score', isHtml: true, value: r.score != null ? `<b style="color:var(--ok);font-size:16px">${r.score}/100</b>` : '<span class="muted">Pending review</span>' },
+            { label: 'Mood / Morale', value: r.mood ? `${r.mood}/5` : '—' },
+            { label: 'Yesterday', value: r.did_yesterday || '—' },
+            { label: 'Today', value: r.doing_today || '—' },
+            { label: 'Blockers', value: r.blockers || 'None reported' },
+            { label: 'Evidence link', isHtml: true, value: r.evidence_url ? `<a href="${esc(r.evidence_url)}" target="_blank" rel="noopener" class="btn sm ghost" style="padding:2px 8px;font-size:12px">Open drive link ↗</a>` : '<span class="muted">None attached</span>' },
+            { label: 'Admin feedback', isHtml: true, value: r.review_note ? `<b style="color:${r.status === 'Approved' ? 'var(--ok)' : r.status === 'Rejected' ? 'var(--alert)' : 'var(--ink)'}">${esc(r.review_note)}</b>` : '<span class="muted">No feedback yet</span>' },
+          ],
+          actions: [
+            (r.status === 'Submitted' || r.status === 'Rejected')
+              ? { label: 'Edit in form', className: 'primary', onClick: () => fillReportForm(r) }
+              : null,
+            r.evidence_url ? { label: 'Open drive link ↗', href: r.evidence_url } : null,
+            isAdmin() ? { label: 'Delete report', className: 'alert', onClick: () => deleteReportById(r.id) } : null
+          ]
+        });
+      };
+
+      function renderRecordsBody() {
+        const body = $('#dr-records-body', v);
+        if (!body) return;
+        const hasFilter = Boolean(recQuery || recStatus || recMonth || recSort !== 'newest');
+        $('#dr-rec-reset', v)?.classList.toggle('hidden', !hasFilter);
+
+        const filtered = myRecords.filter(r => {
+          const hay = `${r.report_date || ''} ${r.doing_today || ''} ${r.did_yesterday || ''} ${r.blockers || ''} ${r.review_note || ''}`.toLowerCase();
+          if (recQuery && !hay.includes(recQuery)) return false;
+          if (recStatus === 'late' && !r.is_late) return false;
+          if (recStatus && recStatus !== 'late' && r.status !== recStatus) return false;
+          if (recMonth && !(r.report_date || '').startsWith(recMonth)) return false;
+          return true;
+        }).sort((a, b) => {
+          if (recSort === 'oldest') return String(a.report_date || '').localeCompare(String(b.report_date || ''));
+          if (recSort === 'score_desc') return (b.score ?? -1) - (a.score ?? -1);
+          if (recSort === 'score_asc') return (a.score ?? 999) - (b.score ?? 999);
+          return String(b.report_date || '').localeCompare(String(a.report_date || ''));
+        });
+
+        const pg = window.DS.paginate(filtered, recordsPage, 10, 'mem-reports');
+        const subEl = $('#dr-rec-sub', v);
+        if (subEl) {
+          subEl.textContent = (recQuery || recStatus || recMonth)
+            ? `Showing ${filtered.length} matching report${filtered.length === 1 ? '' : 's'} of ${myRecords.length}`
+            : `${myRecords.length} historical daily scrum submission${myRecords.length === 1 ? '' : 's'}`;
+        }
+        const pgTag = $('#dr-rec-pgtag', v);
+        if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+
+        body.innerHTML = pg.items.length ? `
+          <div class="table-shell">
+            <div class="table-wrap">
+              <table class="ds ds-wide">
+                <thead>
+                  <tr>
+                    <th>Report Date</th>
+                    <th>Today's Plan</th>
+                    <th>Status</th>
+                    <th>Timing</th>
+                    <th>Score</th>
+                    <th>Admin Feedback</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pg.items.map(r => {
+                    const actions = [
+                      { label: 'View full report', icon: window.DS.icons.eye, attrs: `data-view-rep="${r.id}"` },
+                      (r.status === 'Submitted' || r.status === 'Rejected')
+                        ? { label: 'Edit in form', icon: window.DS.icons.edit, attrs: `data-fill-rep="${r.id}"` }
+                        : null,
+                      r.evidence_url ? { label: 'Open evidence link', icon: window.DS.icons.external, attrs: `onclick="window.open('${esc(r.evidence_url)}', '_blank')"` } : null,
+                      isAdmin() ? { divider: true } : null,
+                      isAdmin() ? { label: 'Delete record', icon: window.DS.icons.trash, isAlert: true, attrs: `data-del-rep="${r.id}"` } : null,
+                    ];
+                    return `
+                      <tr>
+                        <td class="col-nowrap">
+                          <div class="cell-stack">
+                            <span class="cell-primary">${fmtD(r.report_date)}</span>
+                            <span class="cell-secondary">${fmtDT(r.submitted_at)}</span>
+                          </div>
+                        </td>
+                        <td><div class="cell-snippet" title="${esc(r.doing_today || '')}">${esc(r.doing_today || '—')}</div></td>
+                        <td class="col-nowrap">
+                          ${r.status === 'Approved' ? `<span class="status-pill approved">Approved</span>` :
+                            r.status === 'Rejected' ? `<span class="status-pill rejected">Resubmit</span>` :
+                            `<span class="status-pill submitted">${esc(r.status)}</span>`}
+                        </td>
+                        <td class="col-nowrap">
+                          ${r.is_late ? `<span class="tag alert">Late by ${r.late_minutes}m</span>` : '<span class="tag ok">On time</span>'}
+                        </td>
+                        <td class="col-nowrap">
+                          ${r.score != null ? `<span class="tag ok"><b>${r.score}/100</b></span>` : '<span class="tag muted-tag">Pending</span>'}
+                        </td>
+                        <td>
+                          ${r.review_note ? `<div class="cell-snippet" title="${esc(r.review_note)}">${esc(r.review_note)}</div>` : '<span class="muted small">—</span>'}
+                        </td>
+                        <td class="col-actions">
+                          <div class="cell-actions">
+                            <button type="button" class="btn sm ghost" data-view-rep="${r.id}">View</button>
+                            ${window.DS.renderActionMenu(actions)}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${pg.renderBar('mem-reports')}
+          </div>
+        ` : `<div class="empty"><div class="big">${(recQuery || recStatus || recMonth) ? 'No matching report records' : 'No submission records yet'}</div><div class="hint">${(recQuery || recStatus || recMonth) ? 'Try clearing or changing your search and filter criteria.' : 'Your daily scrum records will appear here as you submit them.'}</div></div>`;
+
+        $$('[data-view-rep]', body).forEach(b => b.addEventListener('click', () => openReportModal(b.dataset.viewRep)));
+        $$('[data-fill-rep]', body).forEach(b => b.addEventListener('click', () => {
+          const r = myRecords.find(item => item.id === b.dataset.fillRep);
+          if (r) fillReportForm(r);
+        }));
+        $$('[data-del-rep]', body).forEach(b => b.addEventListener('click', () => deleteReportById(b.dataset.delRep, b)));
+        window.DS.initActionMenus(body);
+        window.DS.bindPagination(body, (p) => {
           recordsPage = p;
-          renderReportView();
+          renderRecordsBody();
         });
       }
 
       function bindReportHandlers() {
+        $('#dr-rec-q', v)?.addEventListener('input', (e) => { recQuery = e.target.value.toLowerCase().trim(); recordsPage = 1; renderRecordsBody(); });
+        $('#dr-rec-status', v)?.addEventListener('change', (e) => { recStatus = e.target.value; recordsPage = 1; renderRecordsBody(); });
+        $('#dr-rec-month', v)?.addEventListener('change', (e) => { recMonth = e.target.value; recordsPage = 1; renderRecordsBody(); });
+        $('#dr-rec-sort', v)?.addEventListener('change', (e) => { recSort = e.target.value; recordsPage = 1; renderRecordsBody(); });
+        $('#dr-rec-reset', v)?.addEventListener('click', () => {
+          recQuery = ''; recStatus = ''; recMonth = ''; recSort = 'newest'; recordsPage = 1;
+          if ($('#dr-rec-q', v)) $('#dr-rec-q', v).value = '';
+          if ($('#dr-rec-status', v)) $('#dr-rec-status', v).value = '';
+          if ($('#dr-rec-month', v)) $('#dr-rec-month', v).value = '';
+          if ($('#dr-rec-sort', v)) $('#dr-rec-sort', v).value = 'newest';
+          renderRecordsBody();
+        });
+
         $$('#dr-mood-picker [data-mood]', v).forEach(btn => {
           btn.addEventListener('click', () => {
             selectedMood = Number(btn.dataset.mood) || 4;
@@ -1029,72 +1165,6 @@
           window.DS.navigate('report');
         });
 
-        const fillReportForm = (r) => {
-          $('#dr-done').value = r.did_yesterday || '';
-          $('#dr-plan').value = r.doing_today || '';
-          $('#dr-block').value = r.blockers || '';
-          $('#dr-ev').value = r.evidence_url || '';
-          $('#dr-done').focus();
-          toast('Loaded report into form.');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        };
-
-        const deleteReportById = async (repId, btnEl) => {
-          const ok = await window.DS.confirmModal({
-            title: 'Delete daily report',
-            message: 'Are you sure you want to permanently delete this daily report submission?',
-            confirmLabel: 'Delete report',
-            isAlert: true,
-          });
-          if (!ok) return;
-          if (btnEl) btnEl.disabled = true;
-          const { error } = await sb.from('daily_reports').delete().eq('id', repId);
-          if (error) { toast(error.message, true); if (btnEl) btnEl.disabled = false; return; }
-          toast('✓ Report deleted');
-          window.DS.navigate('report');
-        };
-
-        const openReportModal = (repId) => {
-          const r = myRecords.find(item => item.id === repId);
-          if (!r) return;
-          window.DS.showDetailsModal({
-            title: `Daily Scrum — ${fmtD(r.report_date)}`,
-            subtitle: `Submitted ${fmtDT(r.submitted_at)}${r.is_late ? ` · Late by ${r.late_minutes}m` : ''}`,
-            badgeHtml: r.status === 'Approved' ? '<span class="status-pill approved">✓ Approved</span>' :
-                       r.status === 'Rejected' ? '<span class="status-pill rejected">✕ Resubmit</span>' :
-                       `<span class="status-pill submitted">⏳ ${esc(r.status)}</span>`,
-            rows: [
-              { label: 'Report date', value: fmtD(r.report_date) },
-              { label: 'Status', value: r.status },
-              { label: 'Score', isHtml: true, value: r.score != null ? `<b style="color:var(--ok);font-size:16px">${r.score}/100</b>` : '<span class="muted">Pending review</span>' },
-              { label: 'Mood / Morale', value: r.mood ? `${r.mood}/5` : '—' },
-              { label: 'Yesterday', value: r.did_yesterday || '—' },
-              { label: 'Today', value: r.doing_today || '—' },
-              { label: 'Blockers', value: r.blockers || 'None reported' },
-              { label: 'Evidence link', isHtml: true, value: r.evidence_url ? `<a href="${esc(r.evidence_url)}" target="_blank" rel="noopener" class="btn sm ghost" style="padding:2px 8px;font-size:12px">Open drive link ↗</a>` : '<span class="muted">None attached</span>' },
-              { label: 'Admin feedback', isHtml: true, value: r.review_note ? `<b style="color:${r.status === 'Approved' ? 'var(--ok)' : r.status === 'Rejected' ? 'var(--alert)' : 'var(--ink)'}">${esc(r.review_note)}</b>` : '<span class="muted">No feedback yet</span>' },
-            ],
-            actions: [
-              (r.status === 'Submitted' || r.status === 'Rejected')
-                ? { label: 'Edit in form', className: 'primary', onClick: () => fillReportForm(r) }
-                : null,
-              r.evidence_url ? { label: 'Open drive link ↗', href: r.evidence_url } : null,
-              isAdmin() ? { label: 'Delete report', className: 'alert', onClick: () => deleteReportById(r.id) } : null
-            ]
-          });
-        };
-
-        $$('[data-view-rep]', v).forEach(b => b.addEventListener('click', () => openReportModal(b.dataset.viewRep)));
-
-        // Edit past report handler
-        $$('[data-fill-rep]', v).forEach(b => b.addEventListener('click', () => {
-          const r = myRecords.find(item => item.id === b.dataset.fillRep);
-          if (r) fillReportForm(r);
-        }));
-
-        // Admin delete report submission action
-        $$('[data-del-rep]', v).forEach(b => b.addEventListener('click', () => deleteReportById(b.dataset.delRep, b)));
-
         // Submit Form
         const form = $('#dr-form');
         form?.addEventListener('submit', async (e) => {
@@ -1154,52 +1224,111 @@
     const date = todayLagos();
     const updates = myUpdates || [];
     let taskFilter = 'all';
+    let taskQuery = '';
+    let taskPriority = '';
+    let taskSort = 'smart';
     let taskPage = 1;
 
     const isDoneTask = (t) => String(t?.status || '').toLowerCase() === 'done';
     const isReviewTask = (t) => String(t?.status || '').toLowerCase().includes('review');
+    const priRank = (p) => p === 'Critical' ? 0 : p === 'High' ? 1 : p === 'Medium' ? 2 : 3;
 
-    function renderTasksView() {
-      const doneList = list.filter(isDoneTask);
-      const reviewList = list.filter(t => !isDoneTask(t) && isReviewTask(t));
-      const activeList = list.filter(t => !isDoneTask(t) && !isReviewTask(t));
-      const overdueCount = list.filter(t => t.due_date && t.due_date < date && !isDoneTask(t)).length;
+    const doneList = list.filter(isDoneTask);
+    const reviewList = list.filter(t => !isDoneTask(t) && isReviewTask(t));
+    const activeList = list.filter(t => !isDoneTask(t) && !isReviewTask(t));
+    const overdueCount = list.filter(t => t.due_date && t.due_date < date && !isDoneTask(t)).length;
 
-      const filtered = list.filter(t => {
-        if (taskFilter === 'done') return isDoneTask(t);
-        if (taskFilter === 'review') return !isDoneTask(t) && isReviewTask(t);
-        if (taskFilter === 'active') return !isDoneTask(t) && !isReviewTask(t);
-        return true;
-      });
+    v.innerHTML = `
+      <div class="stat-grid">
+        <div class="stat"><div class="num">${activeList.length}</div><div class="cap">Active</div></div>
+        <div class="stat accent"><div class="num">${reviewList.length}</div><div class="cap">In review</div></div>
+        <div class="stat ok"><div class="num">${doneList.length}</div><div class="cap">Completed ✓</div></div>
+        <div class="stat ${overdueCount ? 'alert' : ''}"><div class="num ${overdueCount ? 'alert-text' : ''}">${overdueCount}</div><div class="cap">Overdue</div></div>
+      </div>
 
-      const pg = window.DS.paginate(filtered, taskPage, 25);
-      v.innerHTML = `
-        <div class="stat-grid">
-          <div class="stat"><div class="num">${activeList.length}</div><div class="cap">Active</div></div>
-          <div class="stat accent"><div class="num">${reviewList.length}</div><div class="cap">In review</div></div>
-          <div class="stat ok"><div class="num">${doneList.length}</div><div class="cap">Completed ✓</div></div>
-          <div class="stat ${overdueCount ? 'alert' : ''}"><div class="num ${overdueCount ? 'alert-text' : ''}">${overdueCount}</div><div class="cap">Overdue</div></div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>My tasks</h3>
+            <p class="small muted" id="mt-sub" style="margin-top:2px">Track deliverables, update status, attach evidence, or mark completed</p>
+          </div>
+          <span class="tag muted-tag" id="mt-pg-tag">Page 1 of 1</span>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>My tasks</h3>
-              <p class="small muted" style="margin-top:2px">Track deliverables, update status, attach evidence, or mark completed</p>
-            </div>
-            <span class="tag muted-tag">${pg.curPage} / ${pg.totalPages}</span>
+        <div class="rq-toolbar">
+          <div class="filter-chips" role="tablist" aria-label="Filter tasks by completion">
+            <button type="button" class="filter-chip active" data-tfilter="all">All <span class="chip-count">${list.length}</span></button>
+            <button type="button" class="filter-chip" data-tfilter="active">Active <span class="chip-count">${activeList.length}</span></button>
+            <button type="button" class="filter-chip" data-tfilter="review">In Review <span class="chip-count">${reviewList.length}</span></button>
+            <button type="button" class="filter-chip" data-tfilter="done">Completed ✓ <span class="chip-count">${doneList.length}</span></button>
           </div>
+        </div>
 
-          <div class="rq-toolbar">
-            <div class="filter-chips" role="tablist" aria-label="Filter tasks by completion">
-              <button type="button" class="filter-chip ${taskFilter === 'all' ? 'active' : ''}" data-tfilter="all">All <span class="chip-count">${list.length}</span></button>
-              <button type="button" class="filter-chip ${taskFilter === 'active' ? 'active' : ''}" data-tfilter="active">Active <span class="chip-count">${activeList.length}</span></button>
-              <button type="button" class="filter-chip ${taskFilter === 'review' ? 'active' : ''}" data-tfilter="review">In Review <span class="chip-count">${reviewList.length}</span></button>
-              <button type="button" class="filter-chip ${taskFilter === 'done' ? 'active' : ''}" data-tfilter="done">Completed ✓ <span class="chip-count">${doneList.length}</span></button>
-            </div>
+        ${list.length ? `
+          <div class="record-filters">
+            <input class="input rf-search" id="mt-q" type="search" placeholder="Search task title or description…" aria-label="Search my tasks">
+            <select class="input rf-select" id="mt-pri" aria-label="Filter by priority">
+              <option value="">All priorities</option>
+              <option value="Critical">Critical</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
+            <select class="input rf-select" id="mt-sort" aria-label="Sort tasks">
+              <option value="smart">Sort: Priority &amp; due soonest</option>
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Oldest first</option>
+              <option value="due_asc">Sort: Earliest due date</option>
+              <option value="title">Sort: Title A–Z</option>
+            </select>
+            <button type="button" class="btn sm ghost rf-reset hidden" id="mt-reset">Reset</button>
           </div>
+        ` : ''}
 
-          ${pg.items.length ? `
+        <div id="mt-tasks-body"></div>
+      </div>
+    `;
+
+    function renderTasksView() {
+      const body = $('#mt-tasks-body', v);
+      if (!body) return;
+      const hasExtraFilter = Boolean(taskQuery || taskPriority || taskSort !== 'smart' || taskFilter !== 'all');
+      $('#mt-reset', v)?.classList.toggle('hidden', !hasExtraFilter);
+
+      const filtered = list.filter(t => {
+        if (taskFilter === 'done' && !isDoneTask(t)) return false;
+        if (taskFilter === 'review' && (isDoneTask(t) || !isReviewTask(t))) return false;
+        if (taskFilter === 'active' && (isDoneTask(t) || isReviewTask(t))) return false;
+        if (taskPriority && (t.priority || 'Medium') !== taskPriority) return false;
+        if (taskQuery) {
+          const latestUpd = updates.find(u => u.task_id === t.id);
+          const hay = `${t.title || ''} ${t.description || ''} ${latestUpd?.description || ''}`.toLowerCase();
+          if (!hay.includes(taskQuery)) return false;
+        }
+        return true;
+      }).sort((a, b) => {
+        if (taskSort === 'newest') return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+        if (taskSort === 'oldest') return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+        if (taskSort === 'due_asc') return String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'));
+        if (taskSort === 'title') return String(a.title || '').localeCompare(String(b.title || ''));
+        const da = isDoneTask(a) ? 1 : 0, db = isDoneTask(b) ? 1 : 0;
+        if (da !== db) return da - db;
+        const pa = priRank(a.priority), pb = priRank(b.priority);
+        if (pa !== pb) return pa - pb;
+        return String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'));
+      });
+
+      const pg = window.DS.paginate(filtered, taskPage, 10, 'mem-tasks');
+      const pgTag = $('#mt-pg-tag', v);
+      if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+      const sub = $('#mt-sub', v);
+      if (sub) {
+        sub.textContent = (taskQuery || taskPriority || taskFilter !== 'all')
+          ? `Showing ${filtered.length} matching task${filtered.length === 1 ? '' : 's'} of ${list.length}`
+          : 'Track deliverables, update status, attach evidence, or mark completed';
+      }
+
+      body.innerHTML = pg.items.length ? `
             <div class="table-shell">
               <div class="table-wrap">
                 <table class="ds ds-wide">
@@ -1264,10 +1393,9 @@
                   </tbody>
                 </table>
               </div>
-              ${pg.renderBar('tasks')}
+              ${pg.renderBar('mem-tasks')}
             </div>
-          ` : `<div class="empty"><div class="big">${taskFilter === 'all' ? 'No tasks assigned' : 'No matching tasks'}</div><div class="hint">${taskFilter === 'all' ? 'Tasks assigned to you will appear here.' : 'Switch filter tabs above to view other deliverables.'}</div></div>`}
-        </div>`;
+          ` : `<div class="empty"><div class="big">${(taskFilter === 'all' && !taskQuery && !taskPriority) ? 'No tasks assigned' : 'No matching tasks'}</div><div class="hint">${(taskFilter === 'all' && !taskQuery && !taskPriority) ? 'Tasks assigned to you will appear here.' : 'Try clearing or changing the search and filters above.'}</div></div>`;
 
       const saveTaskProgress = async (taskId, { status, evidenceUrl, note }) => {
         const t = list.find(x => x.id === taskId);
@@ -1435,24 +1563,36 @@
         });
       };
 
-      $$('[data-tfilter]', v).forEach(b => b.addEventListener('click', () => {
-        taskFilter = b.dataset.tfilter;
-        taskPage = 1;
-        renderTasksView();
-      }));
+      $$('[data-view-task]', body).forEach(b => b.addEventListener('click', () => openTaskModal(b.dataset.viewTask)));
+      $$('[data-update-task]', body).forEach(b => b.addEventListener('click', () => openUpdateTaskModal(b.dataset.updateTask)));
+      $$('[data-quick-done]', body).forEach(b => b.addEventListener('click', () => openUpdateTaskModal(b.dataset.quickDone, 'Done')));
+      $$('[data-quick-review]', body).forEach(b => b.addEventListener('click', () => openUpdateTaskModal(b.dataset.quickReview, 'In Review')));
+      $$('[data-ext]', body).forEach(b => b.addEventListener('click', () => requestExtension(b.dataset.ext)));
 
-      $$('[data-view-task]', v).forEach(b => b.addEventListener('click', () => openTaskModal(b.dataset.viewTask)));
-      $$('[data-update-task]', v).forEach(b => b.addEventListener('click', () => openUpdateTaskModal(b.dataset.updateTask)));
-      $$('[data-quick-done]', v).forEach(b => b.addEventListener('click', () => openUpdateTaskModal(b.dataset.quickDone, 'Done')));
-      $$('[data-quick-review]', v).forEach(b => b.addEventListener('click', () => openUpdateTaskModal(b.dataset.quickReview, 'In Review')));
-      $$('[data-ext]', v).forEach(b => b.addEventListener('click', () => requestExtension(b.dataset.ext)));
-
-      window.DS.initActionMenus(v);
-      window.DS.bindPagination(v, (p) => {
+      window.DS.initActionMenus(body);
+      window.DS.bindPagination(body, (p) => {
         taskPage = p;
         renderTasksView();
       });
     }
+
+    $$('[data-tfilter]', v).forEach(b => b.addEventListener('click', () => {
+      taskFilter = b.dataset.tfilter;
+      $$('[data-tfilter]', v).forEach(c => c.classList.toggle('active', c === b));
+      taskPage = 1;
+      renderTasksView();
+    }));
+    $('#mt-q', v)?.addEventListener('input', (e) => { taskQuery = e.target.value.toLowerCase().trim(); taskPage = 1; renderTasksView(); });
+    $('#mt-pri', v)?.addEventListener('change', (e) => { taskPriority = e.target.value; taskPage = 1; renderTasksView(); });
+    $('#mt-sort', v)?.addEventListener('change', (e) => { taskSort = e.target.value; taskPage = 1; renderTasksView(); });
+    $('#mt-reset', v)?.addEventListener('click', () => {
+      taskFilter = 'all'; taskQuery = ''; taskPriority = ''; taskSort = 'smart'; taskPage = 1;
+      if ($('#mt-q', v)) $('#mt-q', v).value = '';
+      if ($('#mt-pri', v)) $('#mt-pri', v).value = '';
+      if ($('#mt-sort', v)) $('#mt-sort', v).value = 'smart';
+      $$('[data-tfilter]', v).forEach(c => c.classList.toggle('active', c.dataset.tfilter === 'all'));
+      renderTasksView();
+    });
 
     renderTasksView();
   };
@@ -1713,28 +1853,66 @@
     const doneList = enriched.filter(x => x.submitted);
 
     let filterTab = dueList.length ? 'due' : 'all';
+    let meetQuery = '';
+    let meetMonth = '';
+    let meetSort = 'smart';
     let meetPage = 1;
+    const meetMonths = [...new Set(enriched.map(x => (x.m.starts_at || '').slice(0, 7)).filter(Boolean))].sort().reverse();
 
-    function renderView() {
-      const filtered = enriched.filter(x => {
-        if (filterTab === 'due') return x.needsReport || x.ph.phase === 'live';
-        if (filterTab === 'upcoming') return x.ph.phase === 'upcoming' || x.ph.phase === 'live';
-        if (filterTab === 'done') return x.submitted;
-        return true;
-      });
-      const pg = window.DS.paginate(filtered, meetPage, 25);
+    v.innerHTML = `
+      <div class="stat-grid">
+        <div class="stat ${dueList.length ? 'alert' : 'ok'}"><div class="num ${dueList.length ? 'alert-text' : ''}">${dueList.length}</div><div class="cap">Ended · Report needed</div></div>
+        <div class="stat accent"><div class="num">${liveList.length + upcomingList.length}</div><div class="cap">Live &amp; upcoming</div></div>
+        <div class="stat ok"><div class="num">${doneList.length}</div><div class="cap">Reports submitted ✓</div></div>
+      </div>
 
-      v.innerHTML = `
-        <div class="stat-grid">
-          <div class="stat ${dueList.length ? 'alert' : 'ok'}"><div class="num ${dueList.length ? 'alert-text' : ''}">${dueList.length}</div><div class="cap">Ended · Report needed</div></div>
-          <div class="stat accent"><div class="num">${liveList.length + upcomingList.length}</div><div class="cap">Live &amp; upcoming</div></div>
-          <div class="stat ok"><div class="num">${doneList.length}</div><div class="cap">Reports submitted ✓</div></div>
+      <div id="mm-live-banners"></div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Meetings &amp; post-meeting reports</h3>
+            <p class="small muted" id="mm-sub" style="margin-top:2px">After a meeting ends, submit your Clock-In time, Clock-Out time, and what you understood</p>
+          </div>
+          <span class="tag muted-tag" id="mm-pg-tag">Page 1 of 1</span>
         </div>
 
-        ${liveList.map(x => {
+        <div class="rq-toolbar">
+          <div class="filter-chips" role="tablist" aria-label="Filter meetings">
+            <button type="button" class="filter-chip ${filterTab === 'all' ? 'active' : ''}" data-mtab="all">All <span class="chip-count">${enriched.length}</span></button>
+            <button type="button" class="filter-chip ${filterTab === 'due' ? 'active' : ''}" data-mtab="due">Needs My Report <span class="chip-count">${dueList.length + liveList.length}</span></button>
+            <button type="button" class="filter-chip ${filterTab === 'upcoming' ? 'active' : ''}" data-mtab="upcoming">Upcoming &amp; Live <span class="chip-count">${upcomingList.length + liveList.length}</span></button>
+            <button type="button" class="filter-chip ${filterTab === 'done' ? 'active' : ''}" data-mtab="done">Submitted ✓ <span class="chip-count">${doneList.length}</span></button>
+          </div>
+        </div>
+
+        ${enriched.length ? `
+          <div class="record-filters">
+            <input class="input rf-search" id="mm-q" type="search" placeholder="Search meeting title, unit, or takeaway…" aria-label="Search meetings">
+            <select class="input rf-select" id="mm-month" aria-label="Filter by month">
+              <option value="">All months</option>
+              ${meetMonths.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}
+            </select>
+            <select class="input rf-select" id="mm-sort" aria-label="Sort meetings">
+              <option value="smart">Sort: Live &amp; due first</option>
+              <option value="newest">Sort: Newest date first</option>
+              <option value="oldest">Sort: Oldest date first</option>
+            </select>
+            <button type="button" class="btn sm ghost rf-reset hidden" id="mm-reset">Reset</button>
+          </div>
+        ` : ''}
+
+        <div id="mm-meetings-body"></div>
+      </div>
+    `;
+
+    function renderView() {
+      const liveBannerWrap = $('#mm-live-banners', v);
+      if (liveBannerWrap) {
+        liveBannerWrap.innerHTML = liveList.map(x => {
           const savedIn = localStorage.getItem(clockInStorageKey(x.m.id));
           return `
-            <div class="meeting-live-banner">
+            <div class="meeting-live-banner" style="margin-bottom:16px">
               <div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                   <span class="live-pill"><span class="live-dot"></span>Live now</span>
@@ -1749,27 +1927,45 @@
               </div>
             </div>
           `;
-        }).join('')}
+        }).join('');
+      }
 
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>Meetings &amp; post-meeting reports</h3>
-              <p class="small muted" style="margin-top:2px">After a meeting ends, submit your Clock-In time, Clock-Out time, and what you understood</p>
-            </div>
-            <span class="tag muted-tag">Page ${pg.curPage} of ${pg.totalPages}</span>
-          </div>
+      const hasExtra = Boolean(meetQuery || meetMonth || meetSort !== 'smart');
+      $('#mm-reset', v)?.classList.toggle('hidden', !hasExtra);
 
-          <div class="rq-toolbar">
-            <div class="filter-chips" role="tablist" aria-label="Filter meetings">
-              <button type="button" class="filter-chip ${filterTab === 'all' ? 'active' : ''}" data-mtab="all">All <span class="chip-count">${enriched.length}</span></button>
-              <button type="button" class="filter-chip ${filterTab === 'due' ? 'active' : ''}" data-mtab="due">Needs My Report <span class="chip-count">${dueList.length + liveList.length}</span></button>
-              <button type="button" class="filter-chip ${filterTab === 'upcoming' ? 'active' : ''}" data-mtab="upcoming">Upcoming &amp; Live <span class="chip-count">${upcomingList.length + liveList.length}</span></button>
-              <button type="button" class="filter-chip ${filterTab === 'done' ? 'active' : ''}" data-mtab="done">Submitted ✓ <span class="chip-count">${doneList.length}</span></button>
-            </div>
-          </div>
+      const filtered = enriched.filter(x => {
+        if (filterTab === 'due' && !(x.needsReport || x.ph.phase === 'live')) return false;
+        if (filterTab === 'upcoming' && !(x.ph.phase === 'upcoming' || x.ph.phase === 'live')) return false;
+        if (filterTab === 'done' && !x.submitted) return false;
+        if (meetMonth && !(x.m.starts_at || '').startsWith(meetMonth)) return false;
+        if (meetQuery) {
+          const hay = `${x.m.title || ''} ${x.m.units?.name || ''} ${x.m.description || ''} ${x.rep?.understanding || ''} ${x.rep?.contribution || ''}`.toLowerCase();
+          if (!hay.includes(meetQuery)) return false;
+        }
+        return true;
+      }).sort((a, b) => {
+        if (meetSort === 'newest') return b.ph.startMs - a.ph.startMs;
+        if (meetSort === 'oldest') return a.ph.startMs - b.ph.startMs;
+        const rank = (x) => x.ph.phase === 'live' ? 0 : x.needsReport ? 1 : x.ph.phase === 'upcoming' ? 2 : 3;
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        if (ra === 2) return a.ph.startMs - b.ph.startMs;
+        return b.ph.startMs - a.ph.startMs;
+      });
 
-          ${pg.items.length ? `
+      const pg = window.DS.paginate(filtered, meetPage, 10, 'mem-meetings');
+      const pgTag = $('#mm-pg-tag', v);
+      if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+      const sub = $('#mm-sub', v);
+      if (sub) {
+        sub.textContent = (meetQuery || meetMonth)
+          ? `Showing ${filtered.length} matching meeting${filtered.length === 1 ? '' : 's'} of ${enriched.length}`
+          : 'After a meeting ends, submit your Clock-In time, Clock-Out time, and what you understood';
+      }
+
+      const body = $('#mm-meetings-body', v);
+      if (!body) return;
+      body.innerHTML = pg.items.length ? `
             <div class="table-shell">
               <div class="table-wrap">
                 <table class="ds ds-wide">
@@ -1863,76 +2059,97 @@
                   </tbody>
                 </table>
               </div>
-              ${pg.renderBar('meetings')}
+              ${pg.renderBar('mem-meetings')}
             </div>
-          ` : `<div class="empty"><div class="big">${filterTab === 'due' ? 'All meeting reports submitted!' : 'No meetings in this view'}</div><div class="hint">${filterTab === 'due' ? 'You have no expired meetings waiting for an attendance report.' : 'Switch tabs above to view other meetings.'}</div></div>`}
-        </div>
-      `;
+          ` : `<div class="empty"><div class="big">${(meetQuery || meetMonth) ? 'No matching meetings' : (filterTab === 'due' ? 'All meeting reports submitted!' : 'No meetings in this view')}</div><div class="hint">${(meetQuery || meetMonth) ? 'Try clearing or changing your search or month filter.' : (filterTab === 'due' ? 'You have no expired meetings waiting for an attendance report.' : 'Switch tabs above to view other meetings.')}</div></div>`;
 
-      bindEvents();
-      window.DS.initActionMenus(v);
-      window.DS.bindPagination(v, (p) => {
+      bindRowEvents();
+      window.DS.initActionMenus(body);
+      window.DS.bindPagination(body, (p) => {
         meetPage = p;
         renderView();
       });
     }
 
-    function bindEvents() {
-      $$('[data-mtab]', v).forEach(b => b.addEventListener('click', () => {
-        filterTab = b.dataset.mtab;
-        meetPage = 1;
-        renderView();
-      }));
-
-      $$('[data-clockin]', v).forEach(b => b.addEventListener('click', () => {
-        const item = enriched.find(x => x.m.id === b.dataset.clockin);
-        if (item) {
-          window.DS.clockInMeeting(item.raw, Boolean(item.m.link));
-          renderView();
-        }
-      }));
-
-      $$('[data-mr]', v).forEach(b => b.addEventListener('click', () => {
-        const item = enriched.find(x => x.m.id === b.dataset.mr);
-        if (item) {
-          window.DS.openMeetingReportModal(item.raw, item.rep, () => window.DS.navigate('meetings'));
-        }
-      }));
-
-      $$('[data-view-meeting]', v).forEach(b => b.addEventListener('click', () => {
-        const item = enriched.find(x => x.m.id === b.dataset.viewMeeting);
-        if (!item) return;
-        const { m, ph, rep, submitted } = item;
-        window.DS.showDetailsModal({
-          title: m.title,
-          subtitle: `Scheduled ${fmtDT(m.starts_at)} – ${ph.schedEndHHMM}`,
-          iconHtml: window.DS.icons.meeting,
-          badgeHtml: ph.phase === 'live'
-            ? '<span class="live-pill"><span class="live-dot"></span>Live now</span>'
-            : `<span class="tag muted-tag">${ph.phase === 'ended' ? 'Meeting ended' : 'Upcoming'} · ${esc(m.units?.name || 'Everyone')}</span>`,
-          wide: true,
-          rows: [
-            { label: 'Title', value: m.title },
-            { label: 'Schedule', value: `${fmtD((m.starts_at || '').slice(0, 10))} · ${ph.schedStartHHMM} – ${ph.schedEndHHMM} (${ph.durationMin} mins)` },
-            { label: 'Target unit', value: m.units?.name || 'Everyone' },
-            { label: 'Meeting link', isHtml: true, value: m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.link)} ↗</a>` : '<span class="muted">In-person / no link specified</span>' },
-            { label: 'Agenda', value: m.description || m.agenda || 'No agenda specified' },
-            { label: 'Notes link', isHtml: true, value: m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.notes_link)} ↗</a>` : '<span class="muted">No notes link posted yet</span>' },
-            submitted ? { label: 'My attendance', value: rep.attended ? `Attended (Clock in: ${rep.clock_in || '—'}, Clock out: ${rep.clock_out || '—'}, Stayed till close: ${rep.stayed_till_close === false ? 'No' : 'Yes'})` : `Absent (${rep.absence_reason || 'No reason'})` } : null,
-            submitted && rep.understanding ? { label: 'What I understood', value: rep.understanding } : null,
-            submitted && rep.contribution ? { label: 'My contribution', value: rep.contribution } : null,
-            rep?.score != null ? { label: 'Admin score', isHtml: true, value: `<span class="tag ok"><b>${rep.score}/100</b></span>` } : null,
-            rep?.review_note ? { label: 'Admin feedback', value: rep.review_note } : null,
-          ].filter(Boolean),
-          actions: [
-            m.link ? { label: 'Open meeting link ↗', href: m.link } : null,
-            ph.phase !== 'upcoming'
-              ? { label: submitted ? 'Edit attendance report' : 'Submit attendance & report', className: 'primary', onClick: () => window.DS.openMeetingReportModal(item.raw, rep, () => window.DS.navigate('meetings')) }
-              : null,
-          ],
+    function bindRowEvents() {
+      $$('[data-clockin]', v).forEach(b => {
+        if (b._boundCi) return;
+        b._boundCi = true;
+        b.addEventListener('click', () => {
+          const item = enriched.find(x => x.m.id === b.dataset.clockin);
+          if (item) {
+            window.DS.clockInMeeting(item.raw, Boolean(item.m.link));
+            renderView();
+          }
         });
-      }));
+      });
+
+      $$('[data-mr]', v).forEach(b => {
+        if (b._boundMr) return;
+        b._boundMr = true;
+        b.addEventListener('click', () => {
+          const item = enriched.find(x => x.m.id === b.dataset.mr);
+          if (item) {
+            window.DS.openMeetingReportModal(item.raw, item.rep, () => window.DS.navigate('meetings'));
+          }
+        });
+      });
+
+      $$('[data-view-meeting]', v).forEach(b => {
+        if (b._boundVm) return;
+        b._boundVm = true;
+        b.addEventListener('click', () => {
+          const item = enriched.find(x => x.m.id === b.dataset.viewMeeting);
+          if (!item) return;
+          const { m, ph, rep, submitted } = item;
+          window.DS.showDetailsModal({
+            title: m.title,
+            subtitle: `Scheduled ${fmtDT(m.starts_at)} – ${ph.schedEndHHMM}`,
+            iconHtml: window.DS.icons.meeting,
+            badgeHtml: ph.phase === 'live'
+              ? '<span class="live-pill"><span class="live-dot"></span>Live now</span>'
+              : `<span class="tag muted-tag">${ph.phase === 'ended' ? 'Meeting ended' : 'Upcoming'} · ${esc(m.units?.name || 'Everyone')}</span>`,
+            wide: true,
+            rows: [
+              { label: 'Title', value: m.title },
+              { label: 'Schedule', value: `${fmtD((m.starts_at || '').slice(0, 10))} · ${ph.schedStartHHMM} – ${ph.schedEndHHMM} (${ph.durationMin} mins)` },
+              { label: 'Target unit', value: m.units?.name || 'Everyone' },
+              { label: 'Meeting link', isHtml: true, value: m.link ? `<a href="${esc(m.link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.link)} ↗</a>` : '<span class="muted">In-person / no link specified</span>' },
+              { label: 'Agenda', value: m.description || m.agenda || 'No agenda specified' },
+              { label: 'Notes link', isHtml: true, value: m.notes_link ? `<a href="${esc(m.notes_link)}" target="_blank" rel="noopener" style="word-break:break-all">${esc(m.notes_link)} ↗</a>` : '<span class="muted">No notes link posted yet</span>' },
+              submitted ? { label: 'My attendance', value: rep.attended ? `Attended (Clock in: ${rep.clock_in || '—'}, Clock out: ${rep.clock_out || '—'}, Stayed till close: ${rep.stayed_till_close === false ? 'No' : 'Yes'})` : `Absent (${rep.absence_reason || 'No reason'})` } : null,
+              submitted && rep.understanding ? { label: 'What I understood', value: rep.understanding } : null,
+              submitted && rep.contribution ? { label: 'My contribution', value: rep.contribution } : null,
+              rep?.score != null ? { label: 'Admin score', isHtml: true, value: `<span class="tag ok"><b>${rep.score}/100</b></span>` } : null,
+              rep?.review_note ? { label: 'Admin feedback', value: rep.review_note } : null,
+            ].filter(Boolean),
+            actions: [
+              m.link ? { label: 'Open meeting link ↗', href: m.link } : null,
+              ph.phase !== 'upcoming'
+                ? { label: submitted ? 'Edit attendance report' : 'Submit attendance & report', className: 'primary', onClick: () => window.DS.openMeetingReportModal(item.raw, rep, () => window.DS.navigate('meetings')) }
+                : null,
+            ],
+          });
+        });
+      });
     }
+
+    $$('[data-mtab]', v).forEach(b => b.addEventListener('click', () => {
+      filterTab = b.dataset.mtab;
+      $$('[data-mtab]', v).forEach(c => c.classList.toggle('active', c === b));
+      meetPage = 1;
+      renderView();
+    }));
+    $('#mm-q', v)?.addEventListener('input', (e) => { meetQuery = e.target.value.toLowerCase().trim(); meetPage = 1; renderView(); });
+    $('#mm-month', v)?.addEventListener('change', (e) => { meetMonth = e.target.value; meetPage = 1; renderView(); });
+    $('#mm-sort', v)?.addEventListener('change', (e) => { meetSort = e.target.value; meetPage = 1; renderView(); });
+    $('#mm-reset', v)?.addEventListener('click', () => {
+      meetQuery = ''; meetMonth = ''; meetSort = 'smart'; meetPage = 1;
+      if ($('#mm-q', v)) $('#mm-q', v).value = '';
+      if ($('#mm-month', v)) $('#mm-month', v).value = '';
+      if ($('#mm-sort', v)) $('#mm-sort', v).value = 'smart';
+      renderView();
+    });
 
     renderView();
   };
@@ -1992,46 +2209,141 @@
         <div class="card-head">
           <div>
             <h3>My past ideas &amp; problems</h3>
-            <p class="small muted" style="margin-top:2px">Track status and admin feedback across all weeks</p>
+            <p class="small muted" id="mi-hist-sub" style="margin-top:2px">Track status and admin feedback across all weeks</p>
           </div>
-          <span class="tag muted-tag">${allMine.length} submitted</span>
+          <span class="tag muted-tag" id="mi-hist-pg">${allMine.length} submitted</span>
         </div>
-        <div class="table-wrap">
-          <table class="ds ds-wide">
-            <thead>
-              <tr>
-                <th>Type &amp; Title</th>
-                <th>Unit / Area</th>
-                <th>Week</th>
-                <th>Status</th>
-                <th>Admin Response</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${allMine.map(f => `
-                <tr>
-                  <td>
-                    <div class="cell-stack">
-                      <div class="cell-tags">
-                        <span class="tag ${f.type === 'idea' ? 'brand' : 'alert'}">${f.type === 'idea' ? 'Idea' : 'Problem'}</span>
-                        <span class="cell-primary">${esc(f.title || 'Untitled')}</span>
-                      </div>
-                      <span class="cell-snippet">${esc(f.content || '')}</span>
-                    </div>
-                  </td>
-                  <td class="col-nowrap"><span class="tag muted-tag">${esc(f.section || 'General')}</span></td>
-                  <td class="col-nowrap">${esc(f.periods?.label || label)}</td>
-                  <td class="col-nowrap">${statusTagLocal(f.status)}</td>
-                  <td><div class="cell-snippet">${esc(f.admin_note || 'Awaiting review')}</div></td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
+        <div class="record-filters">
+          <input class="input rf-search" id="mi-q" type="search" placeholder="Search title, explanation, week, or feedback…" aria-label="Search ideas and problems">
+          <select class="input rf-select" id="mi-type" aria-label="Filter by type">
+            <option value="">All types</option>
+            <option value="idea">Ideas</option>
+            <option value="problem">Problems</option>
+          </select>
+          <select class="input rf-select" id="mi-status" aria-label="Filter by status">
+            <option value="">All statuses</option>
+            <option value="Submitted">Submitted</option>
+            <option value="Approved">Approved</option>
+            <option value="Implemented">Implemented</option>
+            <option value="Rejected">Rejected</option>
+          </select>
+          <select class="input rf-select" id="mi-sort" aria-label="Sort records">
+            <option value="newest">Sort: Newest first</option>
+            <option value="oldest">Sort: Oldest first</option>
+          </select>
+          <button type="button" class="btn sm ghost rf-reset hidden" id="mi-reset">Reset</button>
         </div>
+        <div id="mi-hist-body"></div>
       </div>
     ` : '';
 
     v.innerHTML = card('idea', idea) + card('problem', problem) + historyHtml;
+
+    if (allMine.length) {
+      let miPage = 1, miQ = '', miType = '', miStatus = '', miSort = 'newest';
+      const renderIdeasHistory = () => {
+        const body = $('#mi-hist-body', v);
+        if (!body) return;
+        const hasFilter = Boolean(miQ || miType || miStatus || miSort !== 'newest');
+        $('#mi-reset', v)?.classList.toggle('hidden', !hasFilter);
+
+        const filtered = allMine.filter(f => {
+          if (miType && f.type !== miType) return false;
+          if (miStatus && f.status !== miStatus) return false;
+          if (miQ) {
+            const hay = `${f.title || ''} ${f.content || ''} ${f.section || ''} ${f.periods?.label || ''} ${f.admin_note || ''}`.toLowerCase();
+            if (!hay.includes(miQ)) return false;
+          }
+          return true;
+        }).sort((a, b) => miSort === 'oldest'
+          ? String(a.created_at || '').localeCompare(String(b.created_at || ''))
+          : String(b.created_at || '').localeCompare(String(a.created_at || ''))
+        );
+
+        const pg = window.DS.paginate(filtered, miPage, 10, 'mem-ideas');
+        const sub = $('#mi-hist-sub', v);
+        if (sub) sub.textContent = (miQ || miType || miStatus)
+          ? `Showing ${filtered.length} matching submission${filtered.length === 1 ? '' : 's'} of ${allMine.length}`
+          : 'Track status and admin feedback across all weeks';
+        const pgTag = $('#mi-hist-pg', v);
+        if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+
+        body.innerHTML = pg.items.length ? `
+          <div class="table-shell">
+            <div class="table-wrap">
+              <table class="ds ds-wide">
+                <thead>
+                  <tr>
+                    <th>Type &amp; Title</th>
+                    <th>Unit / Area</th>
+                    <th>Week</th>
+                    <th>Status</th>
+                    <th>Admin Response</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pg.items.map(f => `
+                    <tr>
+                      <td>
+                        <div class="cell-stack">
+                          <div class="cell-tags">
+                            <span class="tag ${f.type === 'idea' ? 'brand' : 'alert'}">${f.type === 'idea' ? 'Idea' : 'Problem'}</span>
+                            <span class="cell-primary">${esc(f.title || 'Untitled')}</span>
+                          </div>
+                          <span class="cell-snippet">${esc(f.content || '')}</span>
+                        </div>
+                      </td>
+                      <td class="col-nowrap"><span class="tag muted-tag">${esc(f.section || 'General')}</span></td>
+                      <td class="col-nowrap">${esc(f.periods?.label || label)}</td>
+                      <td class="col-nowrap">${statusTagLocal(f.status)}</td>
+                      <td><div class="cell-snippet">${esc(f.admin_note || 'Awaiting review')}</div></td>
+                      <td class="col-actions"><button type="button" class="btn sm ghost" data-view-myfb="${f.id}">View</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${pg.renderBar('mem-ideas')}
+          </div>
+        ` : `<div class="empty"><div class="big">No matching submissions</div><div class="hint">Try clearing your search or status filter.</div></div>`;
+
+        $$('[data-view-myfb]', body).forEach(b => b.addEventListener('click', () => {
+          const f = allMine.find(x => x.id === b.dataset.viewMyfb);
+          if (!f) return;
+          window.DS.showDetailsModal({
+            title: f.title || (f.type === 'idea' ? 'Weekly Idea' : 'Weekly Problem'),
+            subtitle: `${f.type === 'idea' ? 'Idea' : 'Problem'} · ${f.periods?.label || label}`,
+            iconHtml: window.DS.icons.bulb,
+            badgeHtml: statusTagLocal(f.status),
+            rows: [
+              { label: 'Type', value: f.type === 'idea' ? 'Growth Idea' : 'Operational Problem' },
+              { label: 'Unit / Area', value: f.section || 'General' },
+              { label: 'Week', value: f.periods?.label || label },
+              f.type === 'problem' ? { label: 'Severity', value: f.severity || 'Medium' } : null,
+              { label: 'Full explanation', value: f.content || '—' },
+              { label: 'Admin response', value: f.admin_note || 'Awaiting review' },
+              { label: 'Submitted on', value: fmtDT(f.created_at) },
+            ].filter(Boolean),
+          });
+        }));
+        window.DS.bindPagination(body, (p) => { miPage = p; renderIdeasHistory(); });
+      };
+
+      $('#mi-q', v)?.addEventListener('input', (e) => { miQ = e.target.value.toLowerCase().trim(); miPage = 1; renderIdeasHistory(); });
+      $('#mi-type', v)?.addEventListener('change', (e) => { miType = e.target.value; miPage = 1; renderIdeasHistory(); });
+      $('#mi-status', v)?.addEventListener('change', (e) => { miStatus = e.target.value; miPage = 1; renderIdeasHistory(); });
+      $('#mi-sort', v)?.addEventListener('change', (e) => { miSort = e.target.value; miPage = 1; renderIdeasHistory(); });
+      $('#mi-reset', v)?.addEventListener('click', () => {
+        miQ = ''; miType = ''; miStatus = ''; miSort = 'newest'; miPage = 1;
+        if ($('#mi-q', v)) $('#mi-q', v).value = '';
+        if ($('#mi-type', v)) $('#mi-type', v).value = '';
+        if ($('#mi-status', v)) $('#mi-status', v).value = '';
+        if ($('#mi-sort', v)) $('#mi-sort', v).value = 'newest';
+        renderIdeasHistory();
+      });
+      renderIdeasHistory();
+    }
 
     $$('form[data-fb]', v).forEach(form => form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2075,8 +2387,8 @@
 
   window.renderMyScores = async function (v) {
     const [{ data: weekly }, { data: monthly }, { data: criteria }, repRes, mtgRes, tskRes, fbRes] = await Promise.all([
-      sb.from('weekly_scores').select('*, periods:period_id(label,type,locked)').eq('user_id', S.user.id).order('scored_at', { ascending: false }).limit(12),
-      sb.from('monthly_scores').select('*, periods:period_id(label,type,locked)').eq('user_id', S.user.id).order('scored_at', { ascending: false }).limit(6),
+      sb.from('weekly_scores').select('*, periods:period_id(label,type,locked)').eq('user_id', S.user.id).order('scored_at', { ascending: false }).limit(500),
+      sb.from('monthly_scores').select('*, periods:period_id(label,type,locked)').eq('user_id', S.user.id).order('scored_at', { ascending: false }).limit(120),
       sb.from('score_criteria').select('*').eq('active', true).order('weight', { ascending: false }),
       sb.from('daily_reports').select('id,report_date,status,score,review_note,is_late,late_minutes').eq('user_id', S.user.id).limit(500),
       window.DS.loadMergedMeetingReports({ userId: S.user.id }),
@@ -2130,42 +2442,15 @@
     const scored = repList
       .filter(r => r.score != null)
       .sort((a, b) => String(b.report_date || '').localeCompare(String(a.report_date || '')));
-    const scoredHtml = scored.length ? `
-      <div class="table-wrap">
-        <table class="ds">
-          <thead>
-            <tr>
-              <th>Report Date</th>
-              <th>Status</th>
-              <th>Timing</th>
-              <th>Score</th>
-              <th>Admin Feedback</th>
-              <th class="col-actions">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${scored.slice(0, 10).map(r => `
-              <tr>
-                <td class="col-nowrap"><span class="cell-primary">${fmtD(r.report_date)}</span></td>
-                <td class="col-nowrap">${statusTagLocal(r.status)}</td>
-                <td class="col-nowrap">${r.is_late ? `<span class="tag alert">Late by ${lateBy(r.late_minutes)}</span>` : '<span class="tag ok">On time</span>'}</td>
-                <td class="col-nowrap"><span class="tag ok"><b>${r.score}/100</b></span></td>
-                <td><div class="cell-snippet">${esc(r.review_note || '—')}</div></td>
-                <td class="col-actions"><button type="button" class="btn sm ghost" data-view-scored-rep="${r.id}">View</button></td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    ` : '';
 
     // The headline figure is the weekly score when there is one; otherwise the
     // most recent scored submission, so a member always sees their latest mark.
     const latestReportScore = scored[0] ? scored[0].score : null;
     const headline = latest ? Math.round(latest.manual_override ?? latest.weighted_total) : latestReportScore;
     const headlineLabel = latest ? 'Latest weekly' : (latestReportScore != null ? 'Latest report score' : 'Latest weekly');
+    const mList = monthly || [];
 
-      v.innerHTML = `
+    v.innerHTML = `
       <div class="stat-grid">
         <div class="stat ok"><div class="num">${latestMonthly ? Math.round(latestMonthly.final_score ?? latestMonthly.weekly_avg) + '%' : '—'}</div><div class="cap">Latest monthly</div></div>
         <div class="stat accent"><div class="num">${headline != null ? headline + '%' : '—'}</div><div class="cap">${headlineLabel}</div></div>
@@ -2193,102 +2478,284 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Scored daily reports</h3>${scored.length ? `<span class="tag muted-tag">${scored.length}</span>` : ''}</div>
-        ${scoredHtml || `<div class="empty" style="padding:20px"><div class="hint">Reports you submit are scored by an admin. Each score appears here as soon as it is saved.</div></div>`}
+        <div class="card-head">
+          <div>
+            <h3>Scored daily reports</h3>
+            <p class="small muted" id="ms-srep-sub" style="margin-top:2px">${scored.length} scored daily standup report${scored.length === 1 ? '' : 's'}</p>
+          </div>
+          ${scored.length ? `<span class="tag muted-tag" id="ms-srep-pg">${scored.length}</span>` : ''}
+        </div>
+        ${scored.length ? `
+          <div class="record-filters">
+            <input class="input rf-search" id="ms-srep-q" type="search" placeholder="Search date or admin feedback…" aria-label="Search scored reports">
+            <select class="input rf-select" id="ms-srep-timing" aria-label="Filter by timing">
+              <option value="">All timings</option>
+              <option value="ontime">On time</option>
+              <option value="late">Late</option>
+            </select>
+            <select class="input rf-select" id="ms-srep-sort" aria-label="Sort scored reports">
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Oldest first</option>
+              <option value="score_desc">Sort: Highest score</option>
+              <option value="score_asc">Sort: Lowest score</option>
+            </select>
+            <button type="button" class="btn sm ghost rf-reset hidden" id="ms-srep-reset">Reset</button>
+          </div>
+          <div id="ms-srep-body"></div>
+        ` : `<div class="empty" style="padding:20px"><div class="hint">Reports you submit are scored by an admin. Each score appears here as soon as it is saved.</div></div>`}
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Weekly score sheet</h3></div>
-        ${list.length ? `
-          <div class="table-wrap">
-            <table class="ds ds-wide">
-              <thead>
-                <tr>
-                  <th>Period</th>
-                  <th>State</th>
-                  <th>Criteria Breakdown</th>
-                  <th>Total Score</th>
-                  <th class="col-actions">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${list.map(s => `
-                  <tr>
-                    <td class="col-nowrap"><span class="cell-primary">${esc(s.periods?.label || 'Weekly score')}</span></td>
-                    <td class="col-nowrap">${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
-                    <td><div class="cell-snippet">${crits.map(c => `${esc(c.label)}: ${s.criterion_scores?.[c.key] ?? '—'}`).join(' · ')}</div></td>
-                    <td class="col-nowrap"><span class="tag ok"><b>${s.manual_override ?? s.weighted_total}/100</b></span></td>
-                    <td class="col-actions"><button type="button" class="btn sm ghost" data-view-wsheet="${s.id}">View</button></td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
+        <div class="card-head">
+          <div>
+            <h3>Weekly score sheet</h3>
+            <p class="small muted" style="margin-top:2px">All recorded weekly evaluations</p>
           </div>
+          ${list.length ? `<span class="tag muted-tag" id="ms-ws-pg">${list.length} weeks</span>` : ''}
+        </div>
+        ${list.length ? `
+          <div class="record-filters">
+            <input class="input rf-search" id="ms-ws-q" type="search" placeholder="Search period label (e.g. 2026-W48)…" aria-label="Search weekly scores">
+            <select class="input rf-select" id="ms-ws-state" aria-label="Filter by state">
+              <option value="">All states</option>
+              <option value="open">Open</option>
+              <option value="locked">Locked</option>
+            </select>
+            <select class="input rf-select" id="ms-ws-sort" aria-label="Sort weekly scores">
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Oldest first</option>
+              <option value="score_desc">Sort: Highest score</option>
+              <option value="score_asc">Sort: Lowest score</option>
+            </select>
+          </div>
+          <div id="ms-ws-body"></div>
         ` : `<div class="empty"><div class="big">No scores yet</div><div class="hint">Your weekly scores appear here after admin review.</div></div>`}
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Monthly</h3></div>
-        ${monthly && monthly.length ? `
-          <div class="table-wrap">
-            <table class="ds ds-compact">
-              <thead>
-                <tr>
-                  <th>Month Period</th>
-                  <th>Weekly Average</th>
-                  <th class="col-num">Final Score</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${monthly.map(m => `
-                  <tr>
-                    <td class="col-nowrap"><span class="cell-primary">${esc(m.periods?.label || '—')}</span></td>
-                    <td class="col-nowrap">${m.weekly_avg ?? '—'}%</td>
-                    <td class="col-num"><span class="tag ok"><b>${Math.round(m.final_score ?? m.weekly_avg ?? 0)}%</b></span></td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
+        <div class="card-head">
+          <div>
+            <h3>Monthly rollups</h3>
+            <p class="small muted" style="margin-top:2px">Cumulative end-of-month scores</p>
           </div>
+          ${mList.length ? `<span class="tag muted-tag" id="ms-mo-pg">${mList.length} months</span>` : ''}
+        </div>
+        ${mList.length ? `
+          <div class="record-filters">
+            <select class="input rf-select" id="ms-mo-sort" aria-label="Sort monthly scores">
+              <option value="newest">Sort: Newest month first</option>
+              <option value="oldest">Sort: Oldest month first</option>
+              <option value="score_desc">Sort: Highest score</option>
+            </select>
+          </div>
+          <div id="ms-mo-body"></div>
         ` : `<div class="empty" style="padding:20px"><div class="hint">Monthly rollup appears at month end.</div></div>`}
       </div>
       <p class="tiny muted">Private: no rankings, no other members' data.</p>`;
 
-    $$('[data-view-scored-rep]', v).forEach(b => b.addEventListener('click', () => {
-      const r = repList.find(x => x.id === b.dataset.viewScoredRep);
-      if (!r) return;
-      window.DS.showDetailsModal({
-        title: `Daily report · ${fmtD(r.report_date)}`,
-        subtitle: `Scored by Admin`,
-        badgeHtml: `<span class="tag ok"><b>${r.score}/100</b></span>`,
-        rows: [
-          { label: 'Report date', value: fmtD(r.report_date) },
-          { label: 'Admin score', value: `${r.score}/100` },
-          { label: 'Status', value: r.status },
-          { label: 'Admin review note', value: r.review_note || 'No specific note added' },
-          { label: 'Late submission', isHtml: true, value: r.is_late ? `<span class="tag alert">Yes (Late by ${lateBy(r.late_minutes)})</span>` : 'No (On time)' },
-        ]
+    if (scored.length) {
+      let sPage = 1, sQ = '', sTiming = '', sSort = 'newest';
+      const renderScoredReps = () => {
+        const body = $('#ms-srep-body', v);
+        if (!body) return;
+        const hasF = Boolean(sQ || sTiming || sSort !== 'newest');
+        $('#ms-srep-reset', v)?.classList.toggle('hidden', !hasF);
+        const filtered = scored.filter(r => {
+          if (sTiming === 'ontime' && r.is_late) return false;
+          if (sTiming === 'late' && !r.is_late) return false;
+          if (sQ) {
+            const hay = `${r.report_date || ''} ${fmtD(r.report_date)} ${r.review_note || ''}`.toLowerCase();
+            if (!hay.includes(sQ)) return false;
+          }
+          return true;
+        }).sort((a, b) => {
+          if (sSort === 'oldest') return String(a.report_date || '').localeCompare(String(b.report_date || ''));
+          if (sSort === 'score_desc') return (b.score ?? 0) - (a.score ?? 0);
+          if (sSort === 'score_asc') return (a.score ?? 0) - (b.score ?? 0);
+          return String(b.report_date || '').localeCompare(String(a.report_date || ''));
+        });
+        const pg = window.DS.paginate(filtered, sPage, 10, 'mem-scored-reps');
+        const pgEl = $('#ms-srep-pg', v);
+        if (pgEl) pgEl.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+        body.innerHTML = pg.items.length ? `
+          <div class="table-shell">
+            <div class="table-wrap">
+              <table class="ds">
+                <thead>
+                  <tr>
+                    <th>Report Date</th>
+                    <th>Status</th>
+                    <th>Timing</th>
+                    <th>Score</th>
+                    <th>Admin Feedback</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pg.items.map(r => `
+                    <tr>
+                      <td class="col-nowrap"><span class="cell-primary">${fmtD(r.report_date)}</span></td>
+                      <td class="col-nowrap">${statusTagLocal(r.status)}</td>
+                      <td class="col-nowrap">${r.is_late ? `<span class="tag alert">Late by ${lateBy(r.late_minutes)}</span>` : '<span class="tag ok">On time</span>'}</td>
+                      <td class="col-nowrap"><span class="tag ok"><b>${r.score}/100</b></span></td>
+                      <td><div class="cell-snippet">${esc(r.review_note || '—')}</div></td>
+                      <td class="col-actions"><button type="button" class="btn sm ghost" data-view-scored-rep="${r.id}">View</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${pg.renderBar('mem-scored-reps')}
+          </div>
+        ` : `<div class="empty"><div class="hint">No scored reports match your filter.</div></div>`;
+        $$('[data-view-scored-rep]', body).forEach(b => b.addEventListener('click', () => {
+          const r = repList.find(x => x.id === b.dataset.viewScoredRep);
+          if (!r) return;
+          window.DS.showDetailsModal({
+            title: `Daily report · ${fmtD(r.report_date)}`,
+            subtitle: `Scored by Admin`,
+            badgeHtml: `<span class="tag ok"><b>${r.score}/100</b></span>`,
+            rows: [
+              { label: 'Report date', value: fmtD(r.report_date) },
+              { label: 'Admin score', value: `${r.score}/100` },
+              { label: 'Status', value: r.status },
+              { label: 'Admin review note', value: r.review_note || 'No specific note added' },
+              { label: 'Late submission', isHtml: true, value: r.is_late ? `<span class="tag alert">Yes (Late by ${lateBy(r.late_minutes)})</span>` : 'No (On time)' },
+            ]
+          });
+        }));
+        window.DS.bindPagination(body, (p) => { sPage = p; renderScoredReps(); });
+      };
+      $('#ms-srep-q', v)?.addEventListener('input', (e) => { sQ = e.target.value.toLowerCase().trim(); sPage = 1; renderScoredReps(); });
+      $('#ms-srep-timing', v)?.addEventListener('change', (e) => { sTiming = e.target.value; sPage = 1; renderScoredReps(); });
+      $('#ms-srep-sort', v)?.addEventListener('change', (e) => { sSort = e.target.value; sPage = 1; renderScoredReps(); });
+      $('#ms-srep-reset', v)?.addEventListener('click', () => {
+        sQ = ''; sTiming = ''; sSort = 'newest'; sPage = 1;
+        if ($('#ms-srep-q', v)) $('#ms-srep-q', v).value = '';
+        if ($('#ms-srep-timing', v)) $('#ms-srep-timing', v).value = '';
+        if ($('#ms-srep-sort', v)) $('#ms-srep-sort', v).value = 'newest';
+        renderScoredReps();
       });
-    }));
+      renderScoredReps();
+    }
 
-    $$('[data-view-wsheet]', v).forEach(b => b.addEventListener('click', () => {
-      const s = list.find(x => x.id === b.dataset.viewWsheet);
-      if (!s) return;
-      window.DS.showDetailsModal({
-        title: s.periods?.label || 'Weekly score',
-        subtitle: `Score sheet ${s.periods?.locked ? '· Locked' : ''}`,
-        badgeHtml: `<span class="tag ok"><b>${s.manual_override ?? s.weighted_total}/100</b></span>`,
-        rows: [
-          { label: 'Period', value: s.periods?.label || '—' },
-          { label: 'Total score', isHtml: true, value: `<b style="font-size:16px;color:var(--ok)">${s.manual_override ?? s.weighted_total}/100</b>` },
-          { label: 'Status', value: s.periods?.locked ? 'Locked (Final)' : 'Open' },
-          ...crits.map(c => ({
-            label: c.label,
-            value: s.criterion_scores?.[c.key] != null ? `${s.criterion_scores[c.key]} points` : '—'
-          }))
-        ]
-      });
-    }));
+    if (list.length) {
+      let wsPage = 1, wsQ = '', wsState = '', wsSort = 'newest';
+      const renderWeeklySheet = () => {
+        const body = $('#ms-ws-body', v);
+        if (!body) return;
+        const filtered = list.filter(s => {
+          if (wsState === 'locked' && !s.periods?.locked) return false;
+          if (wsState === 'open' && s.periods?.locked) return false;
+          if (wsQ && !(s.periods?.label || '').toLowerCase().includes(wsQ)) return false;
+          return true;
+        }).sort((a, b) => {
+          const va = Number(a.manual_override ?? a.weighted_total ?? 0);
+          const vb = Number(b.manual_override ?? b.weighted_total ?? 0);
+          if (wsSort === 'oldest') return String(a.scored_at || '').localeCompare(String(b.scored_at || ''));
+          if (wsSort === 'score_desc') return vb - va;
+          if (wsSort === 'score_asc') return va - vb;
+          return String(b.scored_at || '').localeCompare(String(a.scored_at || ''));
+        });
+        const pg = window.DS.paginate(filtered, wsPage, 10, 'mem-wscores');
+        const pgEl = $('#ms-ws-pg', v);
+        if (pgEl) pgEl.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+        body.innerHTML = pg.items.length ? `
+          <div class="table-shell">
+            <div class="table-wrap">
+              <table class="ds ds-wide">
+                <thead>
+                  <tr>
+                    <th>Period</th>
+                    <th>State</th>
+                    <th>Criteria Breakdown</th>
+                    <th>Total Score</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pg.items.map(s => `
+                    <tr>
+                      <td class="col-nowrap"><span class="cell-primary">${esc(s.periods?.label || 'Weekly score')}</span></td>
+                      <td class="col-nowrap">${s.periods?.locked ? '<span class="tag muted-tag">Locked</span>' : '<span class="tag ok">Open</span>'}</td>
+                      <td><div class="cell-snippet">${crits.map(c => `${esc(c.label)}: ${s.criterion_scores?.[c.key] ?? '—'}`).join(' · ')}</div></td>
+                      <td class="col-nowrap"><span class="tag ok"><b>${s.manual_override ?? s.weighted_total}/100</b></span></td>
+                      <td class="col-actions"><button type="button" class="btn sm ghost" data-view-wsheet="${s.id}">View</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${pg.renderBar('mem-wscores')}
+          </div>
+        ` : `<div class="empty"><div class="hint">No weekly scores match your filter.</div></div>`;
+        $$('[data-view-wsheet]', body).forEach(b => b.addEventListener('click', () => {
+          const s = list.find(x => x.id === b.dataset.viewWsheet);
+          if (!s) return;
+          window.DS.showDetailsModal({
+            title: s.periods?.label || 'Weekly score',
+            subtitle: `Score sheet ${s.periods?.locked ? '· Locked' : ''}`,
+            badgeHtml: `<span class="tag ok"><b>${s.manual_override ?? s.weighted_total}/100</b></span>`,
+            rows: [
+              { label: 'Period', value: s.periods?.label || '—' },
+              { label: 'Total score', isHtml: true, value: `<b style="font-size:16px;color:var(--ok)">${s.manual_override ?? s.weighted_total}/100</b>` },
+              { label: 'Status', value: s.periods?.locked ? 'Locked (Final)' : 'Open' },
+              ...crits.map(c => ({
+                label: c.label,
+                value: s.criterion_scores?.[c.key] != null ? `${s.criterion_scores[c.key]} points` : '—'
+              }))
+            ]
+          });
+        }));
+        window.DS.bindPagination(body, (p) => { wsPage = p; renderWeeklySheet(); });
+      };
+      $('#ms-ws-q', v)?.addEventListener('input', (e) => { wsQ = e.target.value.toLowerCase().trim(); wsPage = 1; renderWeeklySheet(); });
+      $('#ms-ws-state', v)?.addEventListener('change', (e) => { wsState = e.target.value; wsPage = 1; renderWeeklySheet(); });
+      $('#ms-ws-sort', v)?.addEventListener('change', (e) => { wsSort = e.target.value; wsPage = 1; renderWeeklySheet(); });
+      renderWeeklySheet();
+    }
+
+    if (mList.length) {
+      let moPage = 1, moSort = 'newest';
+      const renderMonthlySheet = () => {
+        const body = $('#ms-mo-body', v);
+        if (!body) return;
+        const sorted = [...mList].sort((a, b) => {
+          if (moSort === 'oldest') return String(a.periods?.label || '').localeCompare(String(b.periods?.label || ''));
+          if (moSort === 'score_desc') return Number(b.final_score ?? b.weekly_avg ?? 0) - Number(a.final_score ?? a.weekly_avg ?? 0);
+          return String(b.periods?.label || '').localeCompare(String(a.periods?.label || ''));
+        });
+        const pg = window.DS.paginate(sorted, moPage, 10, 'mem-mscores');
+        body.innerHTML = `
+          <div class="table-shell">
+            <div class="table-wrap">
+              <table class="ds ds-compact">
+                <thead>
+                  <tr>
+                    <th>Month Period</th>
+                    <th>Weekly Average</th>
+                    <th class="col-num">Final Score</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pg.items.map(m => `
+                    <tr>
+                      <td class="col-nowrap"><span class="cell-primary">${esc(m.periods?.label || '—')}</span></td>
+                      <td class="col-nowrap">${m.weekly_avg ?? '—'}%</td>
+                      <td class="col-num"><span class="tag ok"><b>${Math.round(m.final_score ?? m.weekly_avg ?? 0)}%</b></span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${pg.renderBar('mem-mscores')}
+          </div>
+        `;
+        window.DS.bindPagination(body, (p) => { moPage = p; renderMonthlySheet(); });
+      };
+      $('#ms-mo-sort', v)?.addEventListener('change', (e) => { moSort = e.target.value; moPage = 1; renderMonthlySheet(); });
+      renderMonthlySheet();
+    }
   };
 
   // ── LIBRARY ──
@@ -2306,6 +2773,8 @@
     let libPage = 1;
     let libQuery = '';
     let libCat = '';
+    let libStatus = '';
+    let libSort = 'newest';
 
     v.innerHTML = `
       <div class="card">
@@ -2314,13 +2783,27 @@
             <h3>Library</h3>
             <p class="small muted" id="lib-sub" style="margin-top:2px">${list.length} resource${list.length === 1 ? '' : 's'} available to you</p>
           </div>
-          <div class="card-head-controls">
-            <input class="input" id="lib-q" placeholder="Search…" style="min-height:36px;flex:1 1 170px;min-width:140px;width:auto" aria-label="Search library">
-            <select class="input" id="lib-cat" style="min-height:36px;width:auto" aria-label="Filter by category">
+          <span class="tag muted-tag" id="lib-pg-tag">Page 1 of 1</span>
+        </div>
+        ${list.length ? `
+          <div class="record-filters">
+            <input class="input rf-search" id="lib-q" type="search" placeholder="Search document title or description…" aria-label="Search library">
+            <select class="input rf-select" id="lib-cat" aria-label="Filter by category">
               <option value="">All categories</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}
             </select>
+            <select class="input rf-select" id="lib-status" aria-label="Filter by status">
+              <option value="">All statuses</option>
+              <option value="ok">Available</option>
+              <option value="broken">Broken</option>
+            </select>
+            <select class="input rf-select" id="lib-sort" aria-label="Sort library">
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Oldest first</option>
+              <option value="title">Sort: Title A–Z</option>
+            </select>
+            <button type="button" class="btn sm ghost rf-reset hidden" id="lib-reset">Reset</button>
           </div>
-        </div>
+        ` : ''}
         <div id="lib-body"></div>
       </div>`;
 
@@ -2337,14 +2820,26 @@
     };
 
     function renderList() {
+      const hasF = Boolean(libQuery || libCat || libStatus || libSort !== 'newest');
+      $('#lib-reset', v)?.classList.toggle('hidden', !hasF);
       const filtered = list.filter(i => {
         const hay = ((i.title || '') + ' ' + (i.description || '')).toLowerCase();
-        return (!libQuery || hay.includes(libQuery)) && (!libCat || (i.category || '') === libCat);
+        if (libQuery && !hay.includes(libQuery)) return false;
+        if (libCat && (i.category || '') !== libCat) return false;
+        if (libStatus === 'broken' && !i.broken_link) return false;
+        if (libStatus === 'ok' && i.broken_link) return false;
+        return true;
+      }).sort((a, b) => {
+        if (libSort === 'oldest') return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+        if (libSort === 'title') return String(a.title || '').localeCompare(String(b.title || ''));
+        return String(b.created_at || '').localeCompare(String(a.created_at || ''));
       });
-      const pg = window.DS.paginate(filtered, libPage, 25);
+      const pg = window.DS.paginate(filtered, libPage, 10, 'mem-lib');
+      const pgTag = $('#lib-pg-tag', v);
+      if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
       const sub = $('#lib-sub', v);
-      if (sub) sub.textContent = (libQuery || libCat)
-        ? `${filtered.length} matching resource${filtered.length === 1 ? '' : 's'}`
+      if (sub) sub.textContent = (libQuery || libCat || libStatus)
+        ? `${filtered.length} matching resource${filtered.length === 1 ? '' : 's'} of ${list.length}`
         : `${list.length} resource${list.length === 1 ? '' : 's'} available to you`;
 
       const body = $('#lib-body', v);
@@ -2391,9 +2886,9 @@
               </tbody>
             </table>
           </div>
-          ${pg.renderBar('lib')}
+          ${pg.renderBar('mem-lib')}
         </div>
-      ` : `<div class="empty"><div class="big">${(libQuery || libCat) ? 'No matching resources' : 'Nothing shared with you yet'}</div><div class="hint">${(libQuery || libCat) ? 'Try clearing the search or category filter.' : 'Library links granted to you or your units appear here.'}</div></div>`;
+      ` : `<div class="empty"><div class="big">${(libQuery || libCat || libStatus) ? 'No matching resources' : 'Nothing shared with you yet'}</div><div class="hint">${(libQuery || libCat || libStatus) ? 'Try clearing the search or category filter.' : 'Library links granted to you or your units appear here.'}</div></div>`;
 
       $$('[data-view-lib]', body).forEach(b => b.addEventListener('click', () => {
         const item = list.find(x => x.id === b.dataset.viewLib);
@@ -2422,6 +2917,16 @@
 
     $('#lib-q')?.addEventListener('input', (e) => { libQuery = e.target.value.toLowerCase().trim(); libPage = 1; renderList(); });
     $('#lib-cat')?.addEventListener('change', (e) => { libCat = e.target.value; libPage = 1; renderList(); });
+    $('#lib-status')?.addEventListener('change', (e) => { libStatus = e.target.value; libPage = 1; renderList(); });
+    $('#lib-sort')?.addEventListener('change', (e) => { libSort = e.target.value; libPage = 1; renderList(); });
+    $('#lib-reset')?.addEventListener('click', () => {
+      libQuery = ''; libCat = ''; libStatus = ''; libSort = 'newest'; libPage = 1;
+      if ($('#lib-q')) $('#lib-q').value = '';
+      if ($('#lib-cat')) $('#lib-cat').value = '';
+      if ($('#lib-status')) $('#lib-status').value = '';
+      if ($('#lib-sort')) $('#lib-sort').value = 'newest';
+      renderList();
+    });
     renderList();
   };
 
@@ -2435,6 +2940,8 @@
   window.renderLeave = async function (v) {
     const { data: mine } = await sb.from('leave_requests').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false });
     const list = mine || [];
+    let lvPage = 1, lvQ = '', lvStatus = '', lvSort = 'newest';
+
     v.innerHTML = `
       <div class="card"><div class="card-head"><h3>Request leave</h3></div>
         <form id="lv-form" novalidate>
@@ -2447,8 +2954,55 @@
         </form>
       </div>
 
-      <div class="card"><div class="card-head"><h3>My leave requests</h3></div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>My leave requests</h3>
+            <p class="small muted" style="margin-top:2px">${list.length} leave request${list.length === 1 ? '' : 's'} submitted</p>
+          </div>
+          <span class="tag muted-tag" id="lv-pg-tag">Page 1 of 1</span>
+        </div>
         ${list.length ? `
+          <div class="record-filters">
+            <input class="input rf-search" id="lv-q" type="search" placeholder="Search reason or date…" aria-label="Search leave requests">
+            <select class="input rf-select" id="lv-status" aria-label="Filter by status">
+              <option value="">All statuses</option>
+              <option value="Pending">Pending</option>
+              <option value="Approved">Approved</option>
+              <option value="Declined">Declined</option>
+            </select>
+            <select class="input rf-select" id="lv-sort" aria-label="Sort leave requests">
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Oldest first</option>
+            </select>
+            <button type="button" class="btn sm ghost rf-reset hidden" id="lv-reset">Reset</button>
+          </div>
+        ` : ''}
+        <div id="lv-list-body"></div>
+      </div>`;
+
+    const renderLeaveBody = () => {
+      const body = $('#lv-list-body', v);
+      if (!body) return;
+      const hasF = Boolean(lvQ || lvStatus || lvSort !== 'newest');
+      $('#lv-reset', v)?.classList.toggle('hidden', !hasF);
+      const filtered = list.filter(l => {
+        if (lvStatus && l.status !== lvStatus) return false;
+        if (lvQ) {
+          const hay = `${l.start_date || ''} ${l.end_date || ''} ${l.reason || ''} ${l.status || ''}`.toLowerCase();
+          if (!hay.includes(lvQ)) return false;
+        }
+        return true;
+      }).sort((a, b) => lvSort === 'oldest'
+        ? String(a.created_at || '').localeCompare(String(b.created_at || ''))
+        : String(b.created_at || '').localeCompare(String(a.created_at || ''))
+      );
+      const pg = window.DS.paginate(filtered, lvPage, 10, 'mem-leave');
+      const pgTag = $('#lv-pg-tag', v);
+      if (pgTag) pgTag.textContent = `Page ${pg.curPage} of ${pg.totalPages}`;
+
+      body.innerHTML = pg.items.length ? `
+        <div class="table-shell">
           <div class="table-wrap">
             <table class="ds">
               <thead>
@@ -2461,7 +3015,7 @@
                 </tr>
               </thead>
               <tbody>
-                ${list.map(l => `
+                ${pg.items.map(l => `
                   <tr>
                     <td class="col-nowrap"><span class="cell-primary">${fmtD(l.start_date)} → ${fmtD(l.end_date)}</span></td>
                     <td><div class="cell-snippet">${esc(l.reason || '—')}</div></td>
@@ -2473,25 +3027,40 @@
               </tbody>
             </table>
           </div>
-        ` : `<div class="empty" style="padding:20px"><div class="hint">No leave requests yet.</div></div>`}
-      </div>`;
+          ${pg.renderBar('mem-leave')}
+        </div>
+      ` : `<div class="empty" style="padding:20px"><div class="hint">${list.length ? 'No leave requests match your filter.' : 'No leave requests yet.'}</div></div>`;
 
-    $$('[data-view-leave]', v).forEach(b => b.addEventListener('click', () => {
-      const l = list.find(x => x.id === b.dataset.viewLeave);
-      if (!l) return;
-      window.DS.showDetailsModal({
-        title: 'Leave request',
-        subtitle: `${fmtD(l.start_date)} → ${fmtD(l.end_date)}`,
-        badgeHtml: `<span class="tag ${l.status === 'Approved' ? 'ok' : l.status === 'Declined' ? 'alert' : 'muted-tag'}">${l.status}</span>`,
-        rows: [
-          { label: 'Start date', value: fmtD(l.start_date) },
-          { label: 'End date', value: fmtD(l.end_date) },
-          { label: 'Reason', value: l.reason || 'None specified' },
-          { label: 'Status', value: l.status },
-          { label: 'Submitted on', value: fmtDT(l.created_at) }
-        ]
-      });
-    }));
+      $$('[data-view-leave]', body).forEach(b => b.addEventListener('click', () => {
+        const l = list.find(x => x.id === b.dataset.viewLeave);
+        if (!l) return;
+        window.DS.showDetailsModal({
+          title: 'Leave request',
+          subtitle: `${fmtD(l.start_date)} → ${fmtD(l.end_date)}`,
+          badgeHtml: `<span class="tag ${l.status === 'Approved' ? 'ok' : l.status === 'Declined' ? 'alert' : 'muted-tag'}">${l.status}</span>`,
+          rows: [
+            { label: 'Start date', value: fmtD(l.start_date) },
+            { label: 'End date', value: fmtD(l.end_date) },
+            { label: 'Reason', value: l.reason || 'None specified' },
+            { label: 'Status', value: l.status },
+            { label: 'Submitted on', value: fmtDT(l.created_at) }
+          ]
+        });
+      }));
+      window.DS.bindPagination(body, (p) => { lvPage = p; renderLeaveBody(); });
+    };
+
+    $('#lv-q', v)?.addEventListener('input', (e) => { lvQ = e.target.value.toLowerCase().trim(); lvPage = 1; renderLeaveBody(); });
+    $('#lv-status', v)?.addEventListener('change', (e) => { lvStatus = e.target.value; lvPage = 1; renderLeaveBody(); });
+    $('#lv-sort', v)?.addEventListener('change', (e) => { lvSort = e.target.value; lvPage = 1; renderLeaveBody(); });
+    $('#lv-reset', v)?.addEventListener('click', () => {
+      lvQ = ''; lvStatus = ''; lvSort = 'newest'; lvPage = 1;
+      if ($('#lv-q', v)) $('#lv-q', v).value = '';
+      if ($('#lv-status', v)) $('#lv-status', v).value = '';
+      if ($('#lv-sort', v)) $('#lv-sort', v).value = 'newest';
+      renderLeaveBody();
+    });
+    renderLeaveBody();
 
     $('#lv-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -3555,9 +4124,10 @@
 
   // ── NOTIFICATIONS ──
   window.renderNotifications = async function (v) {
-    const { data } = await sb.from('notifications').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false }).limit(40);
+    const { data } = await sb.from('notifications').select('*').eq('user_id', S.user.id).order('created_at', { ascending: false }).limit(250);
     const list = data || [];
     const unread = list.filter(n => !n.read).length;
+    let nPage = 1, nFilter = 'all', nQ = '', nSort = 'newest';
     const formatNotifBody = (raw) => {
       if (!raw) return '';
       if (/^library_items:[a-z0-9-]+$/i.test(raw.trim())) {
@@ -3576,8 +4146,44 @@
         </div>
       </div>
       ${list.length ? `
+        <div class="rq-toolbar">
+          <div class="filter-chips" role="tablist" aria-label="Filter notifications">
+            <button type="button" class="filter-chip active" data-nchip="all">All <span class="chip-count">${list.length}</span></button>
+            <button type="button" class="filter-chip" data-nchip="unread">Unread <span class="chip-count">${unread}</span></button>
+            <button type="button" class="filter-chip" data-nchip="read">Read <span class="chip-count">${list.length - unread}</span></button>
+          </div>
+        </div>
+        <div class="record-filters">
+          <input class="input rf-search" id="nf-q" type="search" placeholder="Search notifications…" aria-label="Search notifications">
+          <select class="input rf-select" id="nf-sort" aria-label="Sort notifications">
+            <option value="newest">Sort: Newest first</option>
+            <option value="oldest">Sort: Oldest first</option>
+          </select>
+        </div>
+      ` : ''}
+      <div id="nf-list-body"></div>
+    </div>`;
+
+    const renderNotifBody = () => {
+      const body = $('#nf-list-body', v);
+      if (!body) return;
+      const filtered = list.filter(n => {
+        if (nFilter === 'unread' && n.read) return false;
+        if (nFilter === 'read' && !n.read) return false;
+        if (nQ) {
+          const hay = `${n.title || ''} ${formatNotifBody(n.body)} ${n.type || ''}`.toLowerCase();
+          if (!hay.includes(nQ)) return false;
+        }
+        return true;
+      }).sort((a, b) => nSort === 'oldest'
+        ? String(a.created_at || '').localeCompare(String(b.created_at || ''))
+        : String(b.created_at || '').localeCompare(String(a.created_at || ''))
+      );
+      const pg = window.DS.paginate(filtered, nPage, 10, 'mem-notifs');
+
+      body.innerHTML = pg.items.length ? `
         <div class="ds-list notif-list">
-          ${list.map(n => {
+          ${pg.items.map(n => {
             const bodyText = formatNotifBody(n.body);
             return `
               <div class="ds-list-card notif-card ${n.read ? 'is-read' : 'is-unread'}">
@@ -3602,23 +4208,36 @@
             `;
           }).join('')}
         </div>
-      ` : `<div class="empty"><div class="big">No notifications</div><div class="hint">Scores, reports, meetings and announcements land here.</div></div>`}
-    </div>`;
+        ${pg.renderBar('mem-notifs')}
+      ` : `<div class="empty"><div class="big">${list.length ? 'No matching notifications' : 'No notifications'}</div><div class="hint">${list.length ? 'Try switching tabs or clearing the search box.' : 'Scores, reports, meetings and announcements land here.'}</div></div>`;
+
+      $$('[data-nread]', body).forEach(b => b.addEventListener('click', async () => {
+        b.disabled = true;
+        await sb.from('notifications').update({ read: true }).eq('id', b.dataset.nread);
+        window.DS.loadNotifBadge();
+        window.DS.navigate('notifications');
+      }));
+      $$('[data-ntab]', body).forEach(b => b.addEventListener('click', async () => {
+        await sb.from('notifications').update({ read: true }).eq('id', b.dataset.nid);
+        window.DS.loadNotifBadge();
+        window.DS.navigate(b.dataset.ntab);
+      }));
+      window.DS.bindPagination(body, (p) => { nPage = p; renderNotifBody(); });
+    };
+
     $('#mark-read')?.addEventListener('click', async () => {
       await sb.from('notifications').update({ read: true }).eq('user_id', S.user.id).eq('read', false);
       window.DS.loadNotifBadge(); window.DS.navigate('notifications');
     });
-    $$('[data-nread]', v).forEach(b => b.addEventListener('click', async () => {
-      b.disabled = true;
-      await sb.from('notifications').update({ read: true }).eq('id', b.dataset.nread);
-      window.DS.loadNotifBadge();
-      window.DS.navigate('notifications');
+    $$('[data-nchip]', v).forEach(b => b.addEventListener('click', () => {
+      nFilter = b.dataset.nchip;
+      $$('[data-nchip]', v).forEach(c => c.classList.toggle('active', c === b));
+      nPage = 1;
+      renderNotifBody();
     }));
-    $$('[data-ntab]', v).forEach(b => b.addEventListener('click', async () => {
-      await sb.from('notifications').update({ read: true }).eq('id', b.dataset.nid);
-      window.DS.loadNotifBadge();
-      window.DS.navigate(b.dataset.ntab);
-    }));
+    $('#nf-q', v)?.addEventListener('input', (e) => { nQ = e.target.value.toLowerCase().trim(); nPage = 1; renderNotifBody(); });
+    $('#nf-sort', v)?.addEventListener('change', (e) => { nSort = e.target.value; nPage = 1; renderNotifBody(); });
+    renderNotifBody();
   };
 
   // ── PROFILE ──

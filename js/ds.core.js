@@ -465,6 +465,7 @@
 
   // ── modal ──
   function openModal(html, opts = {}) {
+    window.DS.closeActionMenus?.();
     const box = $('#modal-box');
     if (box) {
       box.classList.toggle('modal-lg', Boolean(opts && opts.wide));
@@ -843,20 +844,20 @@
     dots: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="12" cy="19" r="2.2"/></svg>`,
   };
 
-  // ── Action Dropdown Menus (Three dots) ──
+  // ── Action Dropdown Menus (Three dots — Body Portal so sticky columns/scroll containers never clip or cover items) ──
   window.DS.renderActionMenu = function (actions = []) {
     const list = (actions || []).filter(Boolean);
     if (!list.length) return '';
     return `
       <div class="action-menu-wrap">
-        <button class="action-dots-btn" type="button" aria-label="Actions" title="More actions">
+        <button class="action-dots-btn" type="button" aria-label="Actions" aria-haspopup="menu" aria-expanded="false" title="More actions">
           ${window.DS.icons.dots}
         </button>
-        <div class="action-dropdown hidden">
+        <div class="action-dropdown hidden" role="menu">
           ${list.map(a => {
-            if (a.divider) return `<div class="action-divider"></div>`;
+            if (a.divider) return `<div class="action-divider" role="separator"></div>`;
             return `
-              <button type="button" class="action-item ${a.isAlert ? 'alert' : ''}" ${a.attrs || ''} ${a.disabled ? 'disabled' : ''} title="${esc(a.title || a.label || '')}">
+              <button type="button" role="menuitem" class="action-item ${a.isAlert ? 'alert' : ''}" ${a.attrs || ''} ${a.disabled ? 'disabled' : ''} title="${esc(a.title || a.label || '')}">
                 ${a.icon ? `<span class="action-item-icon">${a.icon}</span>` : ''}
                 <span>${esc(a.label || '')}</span>
               </button>
@@ -867,104 +868,174 @@
     `;
   };
 
+  window.DS.closeActionMenus = function () {
+    document.querySelectorAll('.action-dropdown:not(.hidden)').forEach(d => {
+      d.classList.add('hidden');
+      const wrap = d._homeWrap;
+      const btn = wrap?.querySelector('.action-dots-btn');
+      if (btn) {
+        btn.classList.remove('active');
+        btn.setAttribute('aria-expanded', 'false');
+      }
+      wrap?.closest('td.col-actions')?.classList.remove('menu-open');
+      if (wrap && document.body.contains(wrap)) {
+        if (d.parentNode !== wrap) wrap.appendChild(d);
+      } else if (d.parentNode) {
+        d.parentNode.removeChild(d);
+      }
+    });
+    document.querySelectorAll('td.col-actions.menu-open').forEach(td => td.classList.remove('menu-open'));
+    document.querySelectorAll('.action-dots-btn.active').forEach(b => {
+      b.classList.remove('active');
+      b.setAttribute('aria-expanded', 'false');
+    });
+  };
+
   window.DS.initActionMenus = function (container = document) {
     const btns = container.querySelectorAll('.action-dots-btn');
     btns.forEach(btn => {
       if (btn._hasActionMenu) return;
       btn._hasActionMenu = true;
+      const wrap = btn.closest('.action-menu-wrap');
+      const initialDropdown = wrap?.querySelector('.action-dropdown');
+      if (wrap && initialDropdown) {
+        wrap._dropdownEl = initialDropdown;
+        initialDropdown._homeWrap = wrap;
+        initialDropdown.addEventListener('click', (ev) => {
+          const item = ev.target.closest('.action-item');
+          if (item && !item.disabled) {
+            setTimeout(() => window.DS.closeActionMenus(), 0);
+          }
+        });
+      }
+
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const wrap = btn.closest('.action-menu-wrap');
         if (!wrap) return;
-        const dropdown = wrap.querySelector('.action-dropdown');
+        const dropdown = wrap._dropdownEl || wrap.querySelector('.action-dropdown');
         if (!dropdown) return;
 
-        const isHidden = dropdown.classList.contains('hidden');
-        document.querySelectorAll('.action-dropdown:not(.hidden)').forEach(d => {
-          d.classList.add('hidden');
-          d.closest('.action-menu-wrap')?.querySelector('.action-dots-btn')?.classList.remove('active');
-        });
+        const wasOpen = !dropdown.classList.contains('hidden');
+        window.DS.closeActionMenus();
+        if (wasOpen) return;
 
-        if (isHidden) {
-          dropdown.classList.remove('hidden');
-          btn.classList.add('active');
+        dropdown._homeWrap = wrap;
+        document.body.appendChild(dropdown);
+        dropdown.classList.remove('hidden');
+        btn.classList.add('active');
+        btn.setAttribute('aria-expanded', 'true');
+        wrap.closest('td.col-actions')?.classList.add('menu-open');
 
-          // Fixed positioning to prevent clipping inside .table-wrap or overflow containers
-          const rect = btn.getBoundingClientRect();
-          const dWidth = dropdown.offsetWidth || 190;
-          const dHeight = dropdown.offsetHeight || 160;
+        // Measure after mounting on document.body so exact width/height are used
+        const rect = btn.getBoundingClientRect();
+        const dRect = dropdown.getBoundingClientRect();
+        const dWidth = dRect.width || 216;
+        const dHeight = dRect.height || 180;
+        const pad = 12;
 
-          dropdown.style.position = 'fixed';
-          dropdown.style.zIndex = '9999';
+        dropdown.style.position = 'fixed';
+        dropdown.style.zIndex = '10050';
+        dropdown.style.right = 'auto';
+        dropdown.style.bottom = 'auto';
 
-          // Align right edge to button's right edge
-          const rightEdge = window.innerWidth - rect.right;
-          if (rightEdge < 10) {
-            dropdown.style.right = '10px';
-            dropdown.style.left = 'auto';
-          } else if (rect.right - dWidth < 10) {
-            dropdown.style.left = '10px';
-            dropdown.style.right = 'auto';
-          } else {
-            dropdown.style.right = rightEdge + 'px';
-            dropdown.style.left = 'auto';
-          }
-
-          // Vertical placement
-          if (rect.bottom + dHeight > window.innerHeight - 15) {
-            dropdown.style.top = 'auto';
-            dropdown.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
-            dropdown.classList.add('drop-up');
-          } else {
-            dropdown.style.bottom = 'auto';
-            dropdown.style.top = (rect.bottom + 4) + 'px';
-            dropdown.classList.remove('drop-up');
-          }
+        // Align right edge of menu with right edge of button, clamped to viewport
+        let left = rect.right - dWidth;
+        if (left < pad) left = pad;
+        if (left + dWidth > window.innerWidth - pad) {
+          left = Math.max(pad, window.innerWidth - dWidth - pad);
         }
+        dropdown.style.left = `${Math.round(left)}px`;
+
+        // Place below button unless there isn't enough room below, then flip above
+        let top = rect.bottom + 6;
+        if (top + dHeight > window.innerHeight - pad && rect.top - dHeight - 6 >= pad) {
+          top = rect.top - dHeight - 6;
+          dropdown.classList.add('drop-up');
+        } else {
+          if (top + dHeight > window.innerHeight - pad) {
+            top = Math.max(pad, window.innerHeight - dHeight - pad);
+          }
+          dropdown.classList.remove('drop-up');
+        }
+        dropdown.style.top = `${Math.round(top)}px`;
       });
     });
   };
 
   if (!window._dsActionScrollBound) {
     window._dsActionScrollBound = true;
-    window.addEventListener('scroll', () => {
-      document.querySelectorAll('.action-dropdown:not(.hidden)').forEach(d => {
-        d.classList.add('hidden');
-        d.closest('.action-menu-wrap')?.querySelector('.action-dots-btn')?.classList.remove('active');
-      });
+    window.addEventListener('scroll', (e) => {
+      if (e.target && e.target.closest && e.target.closest('.action-dropdown')) return;
+      window.DS.closeActionMenus();
     }, { passive: true, capture: true });
+    window.addEventListener('resize', () => window.DS.closeActionMenus(), { passive: true });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') window.DS.closeActionMenus();
+    });
   }
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.action-dropdown') && !e.target.closest('.action-dots-btn')) {
-      document.querySelectorAll('.action-dropdown:not(.hidden)').forEach(d => {
-        d.classList.add('hidden');
-        d.closest('.action-menu-wrap')?.querySelector('.action-dots-btn')?.classList.remove('active');
-      });
+      window.DS.closeActionMenus();
     }
   });
 
-  // ── Table Pagination (25 items per page) ──
-  window.DS.paginate = function (items, page = 1, pageSize = 25) {
+  // ── Table Pagination (default 10 items per page, user-adjustable 10 / 25 / 50) ──
+  window.DS._pageSizes = window.DS._pageSizes || {};
+  window.DS.getPageSize = function (pgKey, fallback = 10) {
+    if (pgKey && window.DS._pageSizes[pgKey]) return window.DS._pageSizes[pgKey];
+    return fallback;
+  };
+
+  window.DS.paginate = function (items, page = 1, pageSize = 10, pgKey = '') {
     const list = items || [];
+    const effectiveSize = (pgKey && window.DS._pageSizes[pgKey]) ? window.DS._pageSizes[pgKey] : (pageSize || 10);
     const total = list.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const totalPages = Math.max(1, Math.ceil(total / effectiveSize));
     const curPage = Math.min(Math.max(1, parseInt(page, 10) || 1), totalPages);
-    const start = (curPage - 1) * pageSize;
-    const end = Math.min(start + pageSize, total);
+    const start = (curPage - 1) * effectiveSize;
+    const end = Math.min(start + effectiveSize, total);
     const pagedItems = list.slice(start, end);
 
-    function renderBar(pgKey = 'pg') {
-      if (total <= pageSize) return '';
+    function buildPageNums() {
+      const pages = [];
+      if (totalPages <= 7) {
+        for (let i = 1; i <= totalPages; i++) pages.push(i);
+      } else {
+        pages.push(1);
+        if (curPage > 3) pages.push('…');
+        const s = Math.max(2, curPage - 1);
+        const e = Math.min(totalPages - 1, curPage + 1);
+        for (let i = s; i <= e; i++) pages.push(i);
+        if (curPage < totalPages - 2) pages.push('…');
+        pages.push(totalPages);
+      }
+      return pages.map(p => p === '…'
+        ? `<span class="pg-ellipsis">…</span>`
+        : `<button type="button" class="pg-num ${p === curPage ? 'active' : ''}" data-pg-target="${p}" ${p === curPage ? 'aria-current="page"' : ''}>${p}</button>`
+      ).join('');
+    }
+
+    function renderBar(barKey = pgKey || 'pg') {
+      const minThreshold = Math.min(10, effectiveSize);
+      if (total <= minThreshold && totalPages <= 1) return '';
       return `
-        <div class="table-pagination" data-pg-key="${pgKey}">
-          <div class="table-pagination-info">Showing <b>${start + 1}–${end}</b> of <b>${total}</b> items</div>
+        <div class="table-pagination" data-pg-key="${esc(barKey)}">
+          <div class="table-pagination-left">
+            <div class="table-pagination-info">Showing <b>${total ? start + 1 : 0}–${end}</b> of <b>${total}</b> records</div>
+            <label class="tiny muted" style="display:inline-flex;align-items:center;gap:6px">
+              <span>Rows:</span>
+              <select class="pg-size-select" data-pg-size="${esc(barKey)}" aria-label="Rows per page">
+                ${[10, 25, 50].map(sz => `<option value="${sz}" ${effectiveSize === sz ? 'selected' : ''}>${sz} / page</option>`).join('')}
+              </select>
+            </label>
+          </div>
           <div class="table-pagination-btns">
-            <button class="btn sm ghost" data-pg-target="${curPage - 1}" ${curPage <= 1 ? 'disabled' : ''}>
-              ← Previous
+            <button type="button" class="pg-num" data-pg-target="${curPage - 1}" ${curPage <= 1 ? 'disabled' : ''} title="Previous page">
+              ← Prev
             </button>
-            <span class="small" style="font-weight:700;padding:0 8px">Page ${curPage} of ${totalPages}</span>
-            <button class="btn sm ghost" data-pg-target="${curPage + 1}" ${curPage >= totalPages ? 'disabled' : ''}>
+            ${buildPageNums()}
+            <button type="button" class="pg-num" data-pg-target="${curPage + 1}" ${curPage >= totalPages ? 'disabled' : ''} title="Next page">
               Next →
             </button>
           </div>
@@ -976,6 +1047,7 @@
       items: pagedItems,
       totalPages,
       curPage,
+      pageSize: effectiveSize,
       total,
       start,
       end,
@@ -988,9 +1060,20 @@
     container.querySelectorAll('[data-pg-target]').forEach(b => {
       b.addEventListener('click', (e) => {
         e.preventDefault();
+        if (b.disabled || b.classList.contains('active')) return;
         const p = parseInt(b.dataset.pgTarget, 10);
         if (p > 0 && typeof onPageChange === 'function') {
           onPageChange(p);
+        }
+      });
+    });
+    container.querySelectorAll('[data-pg-size]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const key = sel.dataset.pgSize || 'pg';
+        const sz = parseInt(sel.value, 10) || 10;
+        window.DS._pageSizes[key] = sz;
+        if (typeof onPageChange === 'function') {
+          onPageChange(1);
         }
       });
     });
@@ -1175,6 +1258,7 @@
   window.DS.registerRoute = (id, def) => { ROUTES[id] = def; };
 
   async function navigate(rawId) {
+    window.DS.closeActionMenus?.();
     const id = ROUTE_ALIASES[rawId] || rawId || 'dashboard';
     if (id !== 'channels') {
       document.body.classList.remove('chat-room-open');
