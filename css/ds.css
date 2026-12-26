@@ -352,6 +352,22 @@ button{font-family:var(--font)}
   cursor:pointer;
 }
 .mobile-role-select option{background:#07192F;color:#FFFFFF}
+.mobile-avatar-btn{
+  width:36px;
+  height:36px;
+  border-radius:50%;
+  border:1.5px solid var(--brand);
+  background:rgba(254,138,3,.18);
+  color:var(--brand);
+  font-family:var(--font);
+  font-size:12px;
+  font-weight:900;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  padding:0;
+}
 
 .page-header{
   display:flex;

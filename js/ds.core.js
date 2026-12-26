@@ -1541,39 +1541,20 @@
 
   function renderUserBadge() {
     const name = S.profile?.full_name || S.user?.email || 'Team member';
-    const sub = S.profile?.access_level ? `${S.profile.access_level} · ${S.profile?.email || ''}` : (S.user?.email || '');
     const initials = window.DS.getInitials(name);
-    const html = `
-      <div class="sidebar-avatar">${esc(initials)}</div>
-      <div class="sidebar-user-meta">
-        <div class="sidebar-user-name">${esc(name)}</div>
-        <div class="sidebar-user-sub">${esc(sub)}</div>
-      </div>
-    `;
-    ['#sidebar-user', '#drawer-user'].forEach((sel) => {
-      const el = $(sel);
-      if (!el) return;
-      el.innerHTML = html;
-      el.setAttribute('data-tip', `${name} · My Profile`);
-      el.setAttribute('title', `${name} (${S.profile?.access_level || 'Member'})`);
-      el.classList.toggle('hidden', !S.user);
-      if (sel === '#sidebar-user' && !el._boundUserProfile) {
-        el._boundUserProfile = true;
-        el.style.cursor = 'pointer';
-        el.addEventListener('click', () => navigate('profile'));
-      }
-    });
     const isAdm = isAdminProfile();
     $('#topbar-role-wrap')?.classList.toggle('hidden', !isAdm);
     $('#topbar-member-badge')?.classList.toggle('hidden', isAdm);
     $('#mobile-role-select')?.classList.toggle('hidden', !isAdm);
     $('#mobile-role-tag')?.classList.toggle('hidden', isAdm);
 
-    // Sync Top Header user identity & date pill
+    // Sync Top Header & Mobile Header user identity & date pill
     const tbAvatar = $('#topbar-user-avatar');
+    const mobAvatar = $('#mobile-user-avatar');
     const tbName = $('#topbar-user-name');
     const tbRole = $('#topbar-user-role');
     if (tbAvatar) tbAvatar.textContent = initials;
+    if (mobAvatar) mobAvatar.textContent = initials;
     if (tbName) tbName.textContent = name;
     if (tbRole) tbRole.textContent = isAdm ? (S.role === 'Admin' ? 'Administrator' : 'Admin (Member view)') : 'Team Member';
     const tbDate = $('#topbar-date-pill');
@@ -1611,9 +1592,7 @@
       }));
     }
 
-    $('#nav-notif')?.classList.toggle('active', S.route === 'notifications');
-    $('#nav-profile')?.classList.toggle('active', S.route === 'profile');
-    $('#drawer-profile')?.classList.toggle('active', S.route === 'profile');
+    $('#topbar-notif-btn')?.classList.toggle('active', S.route === 'notifications');
 
     // Mobile drawer open/close
     const drawer = $('#ds-mobile-drawer');
@@ -1640,16 +1619,6 @@
     if (mobileNotifBtn && !mobileNotifBtn._boundNotif) {
       mobileNotifBtn._boundNotif = true;
       mobileNotifBtn.addEventListener('click', () => navigate('notifications'));
-    }
-    const drawerProfile = $('#drawer-profile');
-    if (drawerProfile && !drawerProfile._boundProfile) {
-      drawerProfile._boundProfile = true;
-      drawerProfile.addEventListener('click', () => { closeDrawer(); navigate('profile'); });
-    }
-    const drawerLogout = $('#drawer-logout');
-    if (drawerLogout && !drawerLogout._boundLogout) {
-      drawerLogout._boundLogout = true;
-      drawerLogout.addEventListener('click', () => { closeDrawer(); signOut(); });
     }
 
     // mobile tabbar (5 most-used daily destinations)
@@ -1983,33 +1952,35 @@
       signOut();
     });
 
-    $('#nav-logout')?.addEventListener('click', () => signOut());
-    $('#nav-profile')?.addEventListener('click', () => navigate('profile'));
-    $('#nav-notif')?.addEventListener('click', () => navigate('notifications'));
     $('#topbar-notif-btn')?.addEventListener('click', () => navigate('notifications'));
-    $('#topbar-sidebar-btn')?.addEventListener('click', () => window.DS.toggleSidebar?.());
 
-    // Topbar user dropdown menu
-    const tbUserBtn = $('#topbar-user-btn');
-    const tbUserMenu = $('#topbar-user-menu');
-    const closeTbMenu = () => {
-      tbUserMenu?.classList.add('hidden');
-      tbUserBtn?.setAttribute('aria-expanded', 'false');
+    // Desktop & Mobile Header user dropdown menus (Profile & Sign out in ONE place — Top Header)
+    const bindHeaderUserMenu = (btnSel, menuSel, profSel, outSel) => {
+      const btn = $(btnSel);
+      const menu = $(menuSel);
+      const close = () => {
+        menu?.classList.add('hidden');
+        btn?.setAttribute('aria-expanded', 'false');
+      };
+      btn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = menu?.classList.contains('hidden');
+        $('#topbar-user-menu')?.classList.add('hidden');
+        $('#mobile-user-menu')?.classList.add('hidden');
+        if (willOpen) {
+          menu?.classList.remove('hidden');
+          btn.setAttribute('aria-expanded', 'true');
+        }
+      });
+      $(profSel)?.addEventListener('click', () => { close(); navigate('profile'); });
+      $(outSel)?.addEventListener('click', () => { close(); signOut(); });
+      return close;
     };
-    tbUserBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const willOpen = tbUserMenu?.classList.contains('hidden');
-      closeTbMenu();
-      if (willOpen) {
-        tbUserMenu?.classList.remove('hidden');
-        tbUserBtn.setAttribute('aria-expanded', 'true');
-      }
-    });
-    $('#topbar-go-profile')?.addEventListener('click', () => { closeTbMenu(); navigate('profile'); });
-    $('#topbar-go-notif')?.addEventListener('click', () => { closeTbMenu(); navigate('notifications'); });
-    $('#topbar-go-logout')?.addEventListener('click', () => { closeTbMenu(); signOut(); });
+    const closeTbMenu = bindHeaderUserMenu('#topbar-user-btn', '#topbar-user-menu', '#topbar-go-profile', '#topbar-go-logout');
+    const closeMobMenu = bindHeaderUserMenu('#mobile-user-btn', '#mobile-user-menu', '#mobile-go-profile', '#mobile-go-logout');
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#topbar-user-wrap')) closeTbMenu();
+      if (!e.target.closest('#mobile-user-wrap')) closeMobMenu();
     });
 
     initSidebarCollapse();
@@ -2286,7 +2257,7 @@
   async function loadNotifBadge() {
     if (!S.user) return;
     const { count } = await sb.from('notifications').select('id', { count: 'exact', head: true }).eq('user_id', S.user.id).eq('read', false);
-    ['#notif-badge', '#mobile-notif-badge', '#topbar-notif-badge'].forEach((sel) => {
+    ['#mobile-notif-badge', '#topbar-notif-badge'].forEach((sel) => {
       const b = $(sel);
       if (!b) return;
       b.textContent = count || 0;
