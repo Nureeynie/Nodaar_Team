@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="./css/ds.css?v=4.9">
+<link rel="stylesheet" href="./css/ds.css?v=4.10">
 <script src="./js/supabase-sdk.js"></script>
 <script>
   if (!window.supabase) {
@@ -106,15 +106,6 @@
       <button type="button" class="mobile-icon-btn" id="drawer-close-btn" aria-label="Close menu" style="width:34px;height:34px">✕</button>
     </div>
     <div class="sidebar-user hidden" id="drawer-user"></div>
-    <div id="drawer-role-block" style="margin-bottom:14px">
-      <label class="nav-group-label" for="drawer-role-select" style="margin:0 0 6px 2px;display:block">View as</label>
-      <div class="sidebar-select-wrap">
-        <select class="sidebar-role-select" id="drawer-role-select" aria-label="View as role">
-          <option value="Member">Member workspace</option>
-          <option value="Admin" id="drawer-role-admin-opt">Admin workspace</option>
-        </select>
-      </div>
-    </div>
     <nav id="ds-drawer-nav" style="display:flex;flex-direction:column;gap:3px"></nav>
     <div class="sidebar-footer">
       <button class="nav-btn" id="drawer-profile" type="button">
@@ -143,15 +134,6 @@
       </button>
     </div>
     <div class="sidebar-user hidden" id="sidebar-user"></div>
-    <div class="sidebar-role-block" id="sidebar-role-block">
-      <label class="nav-group-label" for="sidebar-role-select" style="margin:0 0 6px 2px;display:block">View as</label>
-      <div class="sidebar-select-wrap">
-        <select class="sidebar-role-select" id="sidebar-role-select" aria-label="View as role">
-          <option value="Member">Member workspace</option>
-          <option value="Admin" id="sidebar-role-admin-opt">Admin workspace</option>
-        </select>
-      </div>
-    </div>
     <nav id="ds-nav" aria-label="Sections"></nav>
     <div class="sidebar-footer">
       <button class="nav-btn" id="nav-notif" type="button" aria-label="Notifications" data-tip="Notifications">
@@ -248,9 +230,9 @@
 <!-- MODAL ROOT -->
 <div class="modal-back" id="modal-root" role="dialog" aria-modal="true"><div class="modal" id="modal-box"></div></div>
 
-<script src="./js/ds.core.js?v=4.9"></script>
-<script src="./js/ds.member.js?v=4.9"></script>
-<script src="./js/ds.admin.js?v=4.9"></script>
-<script src="./js/ds.boot.js?v=4.9"></script>
+<script src="./js/ds.core.js?v=4.10"></script>
+<script src="./js/ds.member.js?v=4.10"></script>
+<script src="./js/ds.admin.js?v=4.10"></script>
+<script src="./js/ds.boot.js?v=4.10"></script>
 </body>
 </html>

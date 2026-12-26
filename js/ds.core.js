@@ -1564,8 +1564,6 @@
       }
     });
     const isAdm = isAdminProfile();
-    $('#sidebar-role-block')?.classList.toggle('hidden', !isAdm);
-    $('#drawer-role-block')?.classList.toggle('hidden', !isAdm);
     $('#topbar-role-wrap')?.classList.toggle('hidden', !isAdm);
     $('#topbar-member-badge')?.classList.toggle('hidden', isAdm);
     $('#mobile-role-select')?.classList.toggle('hidden', !isAdm);
@@ -1663,7 +1661,7 @@
       `<button class="tb ${S.route === id ? 'active' : ''}" data-route="${id}" type="button" aria-label="${lb}">${window.DS.icons[ic]}<span>${lb}</span></button>`).join('');
     $$('.tb', tb).forEach(b => b.addEventListener('click', () => navigate(b.dataset.route)));
 
-    // Role "View as" dropdowns (Top Header, Sidebar, Mobile Bar, Mobile Drawer)
+    // Role "View as" dropdown (single source in Top Header on desktop, Mobile Top Bar on mobile)
     const setRole = (role) => {
       if (role === 'Admin' && !isAdminProfile()) return;
       if (role === S.role) return;
@@ -1672,16 +1670,14 @@
       const target = (role === 'Member' && adminOnly.includes(S.route)) ? 'dashboard' : S.route;
       navigate(target);
     };
-    ['#topbar-role-select', '#sidebar-role-select', '#drawer-role-select', '#mobile-role-select'].forEach(sel => {
+    ['#topbar-role-select', '#mobile-role-select'].forEach(sel => {
       const el = $(sel);
       if (!el) return;
       el.value = S.role;
       if (!el._boundRoleSelect) {
         el._boundRoleSelect = true;
         el.addEventListener('change', (e) => {
-          const nextRole = e.target.value;
-          if (sel === '#drawer-role-select') closeDrawer();
-          setRole(nextRole);
+          setRole(e.target.value);
         });
       }
     });

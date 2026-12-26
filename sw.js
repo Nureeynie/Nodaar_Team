@@ -1,15 +1,15 @@
 // Nodaar Team Hub — Service Worker (PWA)
-const CACHE_NAME = 'nodaar-hub-v4.9';
+const CACHE_NAME = 'nodaar-hub-v4.10';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/app.html',
   '/manifest.json',
-  '/css/ds.css?v=4.9',
-  '/js/ds.core.js?v=4.9',
-  '/js/ds.member.js?v=4.9',
-  '/js/ds.admin.js?v=4.9',
-  '/js/ds.boot.js?v=4.9',
+  '/css/ds.css?v=4.10',
+  '/js/ds.core.js?v=4.10',
+  '/js/ds.member.js?v=4.10',
+  '/js/ds.admin.js?v=4.10',
+  '/js/ds.boot.js?v=4.10',
   '/js/supabase-sdk.js',
   '/assets/favicon.png',
   '/assets/icon-192.png',
