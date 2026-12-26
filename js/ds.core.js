@@ -1563,7 +1563,31 @@
         el.addEventListener('click', () => navigate('profile'));
       }
     });
-    $('#sidebar-role-block')?.classList.toggle('is-member-only', !isAdminProfile());
+    const isAdm = isAdminProfile();
+    $('#sidebar-role-block')?.classList.toggle('hidden', !isAdm);
+    $('#drawer-role-block')?.classList.toggle('hidden', !isAdm);
+    $('#topbar-role-wrap')?.classList.toggle('hidden', !isAdm);
+    $('#topbar-member-badge')?.classList.toggle('hidden', isAdm);
+    $('#mobile-role-select')?.classList.toggle('hidden', !isAdm);
+    $('#mobile-role-tag')?.classList.toggle('hidden', isAdm);
+
+    // Sync Top Header user identity & date pill
+    const tbAvatar = $('#topbar-user-avatar');
+    const tbName = $('#topbar-user-name');
+    const tbRole = $('#topbar-user-role');
+    if (tbAvatar) tbAvatar.textContent = initials;
+    if (tbName) tbName.textContent = name;
+    if (tbRole) tbRole.textContent = isAdm ? (S.role === 'Admin' ? 'Administrator' : 'Admin (Member view)') : 'Team Member';
+    const tbDate = $('#topbar-date-pill');
+    if (tbDate) {
+      tbDate.textContent = new Date().toLocaleDateString([], {
+        timeZone: 'Africa/Lagos',
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+    }
   }
 
   function renderNav() {
@@ -1639,28 +1663,25 @@
       `<button class="tb ${S.route === id ? 'active' : ''}" data-route="${id}" type="button" aria-label="${lb}">${window.DS.icons[ic]}<span>${lb}</span></button>`).join('');
     $$('.tb', tb).forEach(b => b.addEventListener('click', () => navigate(b.dataset.route)));
 
-    // role switches (sidebar & mobile drawer)
+    // Role "View as" dropdowns (Top Header, Sidebar, Mobile Bar, Mobile Drawer)
     const setRole = (role) => {
       if (role === 'Admin' && !isAdminProfile()) return;
+      if (role === S.role) return;
       S.role = role;
       const adminOnly = ['review', 'users', 'calendar'];
       const target = (role === 'Member' && adminOnly.includes(S.route)) ? 'dashboard' : S.route;
       navigate(target);
     };
-    $$('#role-switch button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b.dataset.role === S.role));
-      if (!b._boundRole) {
-        b._boundRole = true;
-        b.addEventListener('click', () => setRole(b.dataset.role));
-      }
-    });
-    $$('#drawer-role-switch button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b.dataset.role === S.role));
-      if (!b._boundRole) {
-        b._boundRole = true;
-        b.addEventListener('click', () => {
-          setRole(b.dataset.role);
-          closeDrawer();
+    ['#topbar-role-select', '#sidebar-role-select', '#drawer-role-select', '#mobile-role-select'].forEach(sel => {
+      const el = $(sel);
+      if (!el) return;
+      el.value = S.role;
+      if (!el._boundRoleSelect) {
+        el._boundRoleSelect = true;
+        el.addEventListener('change', (e) => {
+          const nextRole = e.target.value;
+          if (sel === '#drawer-role-select') closeDrawer();
+          setRole(nextRole);
         });
       }
     });
@@ -1697,6 +1718,27 @@
     $('#page-sub').textContent = def.sub || '';
     const action = def.action;
     $('#page-action').innerHTML = action ? (typeof action === 'function' ? action() : action) : '';
+
+    // Update top workspace header breadcrumb
+    const navItems = isAdmin() ? NAV.admin : NAV.member;
+    let curGroup = isAdmin() ? 'Admin Workspace' : 'Member Workspace';
+    let curLabel = def.title || 'Dashboard';
+    let runningGroup = curGroup;
+    for (const it of navItems) {
+      if (it.group) runningGroup = it.group;
+      else if (it.id === id) {
+        curGroup = runningGroup;
+        curLabel = it.label || def.title || curLabel;
+        break;
+      }
+    }
+    if (id === 'notifications') { curGroup = 'Account'; curLabel = 'Notifications'; }
+    if (id === 'profile') { curGroup = 'Account'; curLabel = 'My Profile'; }
+    const crumbGroupEl = $('#topbar-crumb-group');
+    const crumbTitleEl = $('#topbar-crumb-title');
+    if (crumbGroupEl) crumbGroupEl.textContent = curGroup;
+    if (crumbTitleEl) crumbTitleEl.textContent = curLabel;
+
     renderNav();
 
     // Role preview banner when an Admin switches to Member mode
@@ -1948,6 +1990,32 @@
     $('#nav-logout')?.addEventListener('click', () => signOut());
     $('#nav-profile')?.addEventListener('click', () => navigate('profile'));
     $('#nav-notif')?.addEventListener('click', () => navigate('notifications'));
+    $('#topbar-notif-btn')?.addEventListener('click', () => navigate('notifications'));
+    $('#topbar-sidebar-btn')?.addEventListener('click', () => window.DS.toggleSidebar?.());
+
+    // Topbar user dropdown menu
+    const tbUserBtn = $('#topbar-user-btn');
+    const tbUserMenu = $('#topbar-user-menu');
+    const closeTbMenu = () => {
+      tbUserMenu?.classList.add('hidden');
+      tbUserBtn?.setAttribute('aria-expanded', 'false');
+    };
+    tbUserBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = tbUserMenu?.classList.contains('hidden');
+      closeTbMenu();
+      if (willOpen) {
+        tbUserMenu?.classList.remove('hidden');
+        tbUserBtn.setAttribute('aria-expanded', 'true');
+      }
+    });
+    $('#topbar-go-profile')?.addEventListener('click', () => { closeTbMenu(); navigate('profile'); });
+    $('#topbar-go-notif')?.addEventListener('click', () => { closeTbMenu(); navigate('notifications'); });
+    $('#topbar-go-logout')?.addEventListener('click', () => { closeTbMenu(); signOut(); });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#topbar-user-wrap')) closeTbMenu();
+    });
+
     initSidebarCollapse();
   }
 
@@ -2187,19 +2255,11 @@
 
       if (isAdminProfile()) {
         S.role = 'Admin';
-        const btn = $('#role-admin-btn');
-        if (btn) btn.style.display = '';
-        const drawerBtn = $('#drawer-role-admin-btn');
-        if (drawerBtn) drawerBtn.style.display = '';
         if (localStorage.getItem('nodaar_demo_purged_v46') !== 'rpc') {
           await autoPurgePreLaunchDemoRecords();
         }
       } else {
         S.role = 'Member';
-        const btn = $('#role-admin-btn');
-        if (btn) btn.style.display = 'none';
-        const drawerBtn = $('#drawer-role-admin-btn');
-        if (drawerBtn) drawerBtn.style.display = 'none';
       }
       bindAppEvents();
       navigate(S.route || 'dashboard');
@@ -2230,7 +2290,7 @@
   async function loadNotifBadge() {
     if (!S.user) return;
     const { count } = await sb.from('notifications').select('id', { count: 'exact', head: true }).eq('user_id', S.user.id).eq('read', false);
-    ['#notif-badge', '#mobile-notif-badge'].forEach((sel) => {
+    ['#notif-badge', '#mobile-notif-badge', '#topbar-notif-badge'].forEach((sel) => {
       const b = $(sel);
       if (!b) return;
       b.textContent = count || 0;
